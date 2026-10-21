@@ -1,0 +1,86 @@
+{% extends 'base.html' %}
+{% block content %}
+  <div class="section-header">
+    <div>
+      <p class="kpi-label mb-2">Báo cáo kinh doanh</p>
+      <h1 class="page-title">Hoa hồng</h1>
+      <p class="text-secondary mt-2 mb-0">Hoa hồng là lãi sau khi phân bổ chiết khấu, không gồm VAT; chỉ tính đơn hoàn tất và đã thu đủ.</p>
+    </div>
+    {% if is_commission_admin %}
+      <a class="btn secondary-btn" href="{{ url_for('settings') }}">Cấu hình giá vốn</a>
+    {% endif %}
+  </div>
+
+  <form class="panel p-3 mb-4 row g-3 align-items-end" method="get">
+    <div class="col-sm-4">
+      <label class="form-label" for="start-date">Từ ngày</label>
+      <input id="start-date" class="form-control" type="date" name="start" value="{{ start_value }}">
+    </div>
+    <div class="col-sm-4">
+      <label class="form-label" for="end-date">Đến ngày</label>
+      <input id="end-date" class="form-control" type="date" name="end" value="{{ end_value }}">
+    </div>
+    <div class="col-sm-4 d-flex gap-2">
+      <button class="btn primary-btn">Lọc báo cáo</button>
+      <a class="btn secondary-btn" href="{{ url_for('commission_report') }}">Xóa lọc</a>
+    </div>
+  </form>
+
+  <div class="row g-3 mb-4">
+    <div class="col-sm-4"><div class="kpi-card"><div class="kpi-label">Tổng hoa hồng đủ điều kiện</div><div class="kpi-value">{{ '{:,.0f}'.format(commission_total) }} đ</div><div class="small text-secondary">{{ calculated_count }} đơn đã tính</div></div></div>
+    <div class="col-sm-4"><div class="kpi-card"><div class="kpi-label">Chờ hoàn tất / thu đủ</div><div class="kpi-value">{{ pending_count }}</div><div class="small text-secondary">Chưa cộng vào hoa hồng</div></div></div>
+    <div class="col-sm-4"><div class="kpi-card"><div class="kpi-label">Thiếu Sales hoặc giá vốn</div><div class="kpi-value">{{ missing_count }}</div><div class="small text-secondary">Cần cấu hình hoặc bổ sung dữ liệu</div></div></div>
+  </div>
+
+  {% if is_commission_admin %}
+    <section class="panel table-card mb-4">
+      <div class="customer-list-toolbar"><span>Tổng hợp theo Sales</span></div>
+      <div class="table-responsive">
+        <table class="table mb-0 align-middle">
+          <thead><tr><th>Sales</th><th class="text-center">Số đơn đã tính</th><th class="text-end">Hoa hồng</th></tr></thead>
+          <tbody>
+            {% for row in sales_totals %}
+              <tr><td>{{ row.sales_user.username if row.sales_user else 'Chưa phân công' }}</td><td class="text-center">{{ row.orders }}</td><td class="text-end fw-semibold">{{ '{:,.0f}'.format(row.commission) }} đ</td></tr>
+            {% else %}
+              <tr><td colspan="3" class="text-center text-secondary py-4">Chưa có đơn đủ điều kiện trong khoảng thời gian này.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {% endif %}
+
+  <section class="panel table-card">
+    <div class="customer-list-toolbar"><span>Chi tiết đơn hàng ({{ report_rows|length }})</span><span class="text-secondary">Hoa hồng chỉ hiện khi đủ điều kiện</span></div>
+    <div class="table-responsive">
+      <table class="table mb-0 align-middle">
+        <thead><tr>{% if is_commission_admin %}<th>Sales</th>{% endif %}<th>Mã đơn</th><th>Ngày</th><th>Trạng thái đơn</th><th class="text-end">Đã thu / Tổng tiền</th><th>Tình trạng hoa hồng</th><th class="text-end">Hoa hồng</th><th></th></tr></thead>
+        <tbody>
+          {% for row in report_rows %}
+            {% set order = row.order %}
+            {% set summary = row.summary %}
+            <tr>
+              {% if is_commission_admin %}<td>{{ order.sales_user.username if order.sales_user else 'Chưa phân công' }}</td>{% endif %}
+              <td><strong>{{ order.code }}</strong><small class="d-block text-secondary">{{ order.customer.name }}</small></td>
+              <td>{{ order.created_at.strftime('%d/%m/%Y') }}</td>
+              <td>{{ order.status }}</td>
+              <td class="text-end">{{ '{:,.0f}'.format(order.paid_amount or 0) }} / {{ '{:,.0f}'.format(order.total_amount) }} đ</td>
+              <td>
+                {% if summary.status == 'calculated' %}Đã tính
+                {% elif summary.status == 'overridden' %}Admin điều chỉnh
+                {% elif summary.status == 'not_completed' %}Chưa hoàn tất
+                {% elif summary.status == 'not_fully_paid' %}Chưa thu đủ
+                {% elif summary.status == 'missing_sales' %}Chưa ghép Sales
+                {% else %}Thiếu giá vốn ({{ summary.missing_items }} dòng){% endif %}
+              </td>
+              <td class="text-end fw-semibold">{% if summary.commission is not none %}{{ '{:,.0f}'.format(summary.commission) }} đ{% else %}—{% endif %}</td>
+              <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('commission_order_detail', order_id=order.id) }}">Chi tiết</a></td>
+            </tr>
+          {% else %}
+            <tr><td colspan="{{ 8 if is_commission_admin else 7 }}" class="text-center text-secondary py-5">Không có đơn hàng trong khoảng thời gian này.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}

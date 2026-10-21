@@ -7,6 +7,7 @@ from flask import Flask, g, render_template, request, redirect, url_for, flash, 
 from flask_sqlalchemy import SQLAlchemy
 from datetime import datetime, timedelta
 from sqlalchemy import text, inspect, func
+from sqlalchemy.orm import selectinload
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -35,9 +36,11 @@ import io
 import json
 import hashlib
 import logging
+import math
 import os
 import re
 import tempfile
+import unicodedata
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
@@ -117,6 +120,8 @@ ADMIN_ENDPOINTS = {
     'sync_facebook_customers', 'sync_facebook_status', 'facebook_export',
     'delete_customer', 'users', 'add_user', 'toggle_user', 'assign_customer',
     'facebook_import_legacy', 'reminders', 'complete_reminder', 'audit_logs',
+    'save_commission_sheet', 'sync_commission_sheet', 'map_commission_employee',
+    'override_order_commission',
 }
 
 # Background sync state — single-worker safe
@@ -247,9 +252,17 @@ class Order(db.Model):
     discount_amount = db.Column(db.Float, nullable=False, default=0)
     vat_amount = db.Column(db.Float, nullable=False, default=0)
     payment_details = db.Column(db.String(400), nullable=True)
+    paid_amount = db.Column(db.Float, nullable=False, default=0)
+    sales_user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True, index=True)
+    commission_override = db.Column(db.Float, nullable=True)
+    commission_override_reason = db.Column(db.String(400), nullable=True)
+    commission_override_by = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
+    commission_override_at = db.Column(db.DateTime, nullable=True)
     points_awarded = db.Column(db.Integer, nullable=False, default=0)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     customer = db.relationship('Customer', backref=db.backref('orders', lazy=True))
+    sales_user = db.relationship('User', foreign_keys=[sales_user_id])
+    commission_override_user = db.relationship('User', foreign_keys=[commission_override_by])
 
 
 class OrderItem(db.Model):
@@ -260,7 +273,35 @@ class OrderItem(db.Model):
     unit = db.Column(db.String(50), nullable=True)
     quantity = db.Column(db.Float, nullable=False, default=1)
     unit_price = db.Column(db.Float, nullable=False, default=0)
+    cost_price_snapshot = db.Column(db.Float, nullable=True)
     order = db.relationship('Order', backref=db.backref('items', lazy=True, cascade='all, delete-orphan'))
+
+
+class SalesCostMapping(db.Model):
+    __table_args__ = (
+        db.UniqueConstraint('organization_id', 'employee_code', name='uq_sales_cost_mapping_employee'),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=True, index=True)
+    employee_code = db.Column(db.String(120), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    user = db.relationship('User')
+
+
+class SalesProductCost(db.Model):
+    __table_args__ = (
+        db.UniqueConstraint(
+            'organization_id', 'employee_code', 'product_code', 'unit',
+            name='uq_sales_product_cost_employee_product_unit',
+        ),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=True, index=True)
+    employee_code = db.Column(db.String(120), nullable=False, index=True)
+    product_code = db.Column(db.String(100), nullable=False)
+    unit = db.Column(db.String(50), nullable=False)
+    cost_price = db.Column(db.Float, nullable=False)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
 class SalesGroup(db.Model):
@@ -1876,11 +1917,297 @@ def handoff_customer_to_zalo(c_id):
 
 def ensure_order_columns():
     columns = {column['name'] for column in inspect(db.engine).get_columns('order')}
-    new_columns = {'delivery_address': 'TEXT', 'discount_amount': 'FLOAT DEFAULT 0', 'vat_amount': 'FLOAT DEFAULT 0', 'payment_details': 'TEXT', 'points_awarded': 'INTEGER DEFAULT 0'}
+    new_columns = {
+        'delivery_address': 'TEXT',
+        'discount_amount': 'FLOAT DEFAULT 0',
+        'vat_amount': 'FLOAT DEFAULT 0',
+        'payment_details': 'TEXT',
+        'paid_amount': 'FLOAT DEFAULT 0',
+        'sales_user_id': 'INTEGER',
+        'commission_override': 'FLOAT',
+        'commission_override_reason': 'TEXT',
+        'commission_override_by': 'INTEGER',
+        'commission_override_at': 'DATETIME',
+        'points_awarded': 'INTEGER DEFAULT 0',
+    }
     for column_name, column_type in new_columns.items():
         if column_name not in columns:
             db.session.execute(text(f'ALTER TABLE "order" ADD COLUMN {column_name} {column_type}'))
+    item_columns = {column['name'] for column in inspect(db.engine).get_columns('order_item')}
+    if 'cost_price_snapshot' not in item_columns:
+        db.session.execute(text('ALTER TABLE order_item ADD COLUMN cost_price_snapshot FLOAT'))
+    db.session.execute(text(
+        'UPDATE "order" SET sales_user_id = ('
+        'SELECT customer.assigned_user_id FROM customer '
+        'WHERE customer.id = "order".customer_id) '
+        'WHERE sales_user_id IS NULL'
+    ))
     db.session.commit()
+
+
+def normalize_commission_unit(value):
+    normalized = unicodedata.normalize('NFKD', (value or '').strip().casefold())
+    normalized = ''.join(char for char in normalized if not unicodedata.combining(char))
+    normalized = normalized.replace('đ', 'd')
+    if normalized in {'lon', 'can', 'hop'}:
+        return 'lon'
+    if normalized in {'thung', 'thung ', 'case'}:
+        return 'thùng'
+    return ''
+
+
+def normalize_commission_header(value):
+    normalized = unicodedata.normalize('NFKD', (value or '').strip().casefold())
+    normalized = ''.join(char for char in normalized if not unicodedata.combining(char))
+    normalized = normalized.replace('đ', 'd')
+    return re.sub(r'[^a-z0-9]+', '_', normalized).strip('_')
+
+
+def commission_sheet_location(value):
+    try:
+        parsed = urlsplit((value or '').strip())
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError('Đường dẫn Google Sheets không hợp lệ.') from exc
+    match = re.fullmatch(r'/spreadsheets/d/([A-Za-z0-9_-]+)/edit/?', parsed.path)
+    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    fragment = dict(parse_qsl(parsed.fragment, keep_blank_values=True))
+    gid = query.get('gid') or fragment.get('gid')
+    if (
+        parsed.scheme != 'https'
+        or parsed.hostname != 'docs.google.com'
+        or port is not None
+        or parsed.username or parsed.password
+        or not match
+        or not gid
+        or not gid.isdigit()
+    ):
+        raise ValueError('Vui lòng nhập link Google Sheets có mã trang tính (gid).')
+    return match.group(1), gid
+
+
+def fetch_commission_sheet_csv(spreadsheet_id, gid):
+    url = (
+        f'https://docs.google.com/spreadsheets/d/{spreadsheet_id}/export'
+        f'?format=csv&gid={gid}'
+    )
+    request_obj = Request(url, headers={'User-Agent': 'CRM-HAY cost price sync'})
+    try:
+        with urlopen(request_obj, timeout=20) as response:
+            final_host = urlsplit(response.geturl()).hostname
+            if final_host not in {
+                'docs.google.com', 'drive.google.com', 'drive.usercontent.google.com',
+            } and not re.fullmatch(r'doc-[a-z0-9-]+-sheets\.googleusercontent\.com', final_host or ''):
+                raise ValueError('Google Sheets chuyển hướng đến máy chủ không được phép.')
+            content = response.read(2 * 1024 * 1024 + 1)
+    except HTTPError as exc:
+        raise ValueError(f'Google Sheets trả về lỗi HTTP {exc.code}.') from exc
+    except URLError as exc:
+        raise ValueError(f'Không kết nối được Google Sheets: {exc.reason}.') from exc
+    if len(content) > 2 * 1024 * 1024:
+        raise ValueError('Bảng giá vượt quá giới hạn đồng bộ 2 MB.')
+    try:
+        return content.decode('utf-8-sig')
+    except UnicodeDecodeError as exc:
+        raise ValueError('Dữ liệu Google Sheets không phải CSV UTF-8 hợp lệ.') from exc
+
+
+def parse_commission_sheet_csv(csv_text):
+    reader = csv.reader(io.StringIO(csv_text))
+    rows = list(reader)
+    if not rows:
+        raise ValueError('Trang tính không có dữ liệu.')
+    header_map = {
+        normalize_commission_header(header): index
+        for index, header in enumerate(rows[0])
+    }
+    aliases = {
+        'employee': ('nhan_vien', 'employee', 'sales', 'salesperson'),
+        'product_code': ('ma_san_pham', 'product_code', 'code'),
+        'unit': ('dvt', 'unit', 'don_vi_tinh'),
+        'cost_price': ('gia_von', 'cost_price', 'cost'),
+    }
+    columns = {}
+    for key, choices in aliases.items():
+        columns[key] = next((header_map[name] for name in choices if name in header_map), None)
+        if columns[key] is None:
+            raise ValueError('Thiếu cột bắt buộc trong bảng giá: ' + key + '.')
+
+    employees = set()
+    prices = {}
+    blank_cost_rows = 0
+    for line_number, row in enumerate(rows[1:], start=2):
+        if not any((cell or '').strip() for cell in row):
+            continue
+        values = {
+            key: (row[index].strip() if index < len(row) else '')
+            for key, index in columns.items()
+        }
+        employee = values['employee']
+        code = values['product_code'].strip().upper()
+        unit = normalize_commission_unit(values['unit'])
+        raw_price = values['cost_price'].strip()
+        if not employee or not code or not unit:
+            raise ValueError(f'Dòng {line_number}: thiếu nhân viên, mã sản phẩm hoặc ĐVT.')
+        employees.add(employee)
+        if not raw_price:
+            blank_cost_rows += 1
+            continue
+        numeric_price = re.sub(r'[^\d,.-]', '', raw_price)
+        if '.' in numeric_price and ',' in numeric_price:
+            if numeric_price.rfind(',') > numeric_price.rfind('.'):
+                numeric_price = numeric_price.replace('.', '').replace(',', '.')
+            else:
+                numeric_price = numeric_price.replace(',', '')
+        elif ',' in numeric_price:
+            groups = numeric_price.split(',')
+            numeric_price = (
+                ''.join(groups) if len(groups) > 1 and len(groups[-1]) == 3
+                else numeric_price.replace(',', '.')
+            )
+        elif '.' in numeric_price:
+            groups = numeric_price.split('.')
+            if len(groups) > 1 and all(len(group) == 3 for group in groups[1:]):
+                numeric_price = ''.join(groups)
+        try:
+            price = float(numeric_price)
+        except ValueError as exc:
+            raise ValueError(f'Dòng {line_number}: giá vốn không hợp lệ.') from exc
+        if not math.isfinite(price) or price < 0:
+            raise ValueError(f'Dòng {line_number}: giá vốn phải là số không âm.')
+        key = (employee, code, unit)
+        if key in prices and prices[key] != price:
+            raise ValueError(f'Dòng {line_number}: mã/ĐVT bị trùng nhưng giá vốn khác nhau.')
+        prices[key] = price
+    if not employees:
+        raise ValueError('Không tìm thấy dòng bảng giá có mã nhân viên hợp lệ.')
+    return {
+        'employees': employees,
+        'prices': prices,
+        'blank_cost_rows': blank_cost_rows,
+        'source_rows': len(prices) + blank_cost_rows,
+    }
+
+
+def mapped_employee_codes(organization_id, user_id):
+    return [
+        row.employee_code for row in SalesCostMapping.query.filter_by(
+            organization_id=organization_id,
+            user_id=user_id,
+        ).all()
+    ]
+
+
+def commission_cost_lookup(organization_id, user_id, items):
+    employee_codes = mapped_employee_codes(organization_id, user_id)
+    product_codes = {
+        item.product_code.strip().upper()
+        for item in items if item.product_code and item.product_code.strip()
+    }
+    units = {
+        normalize_commission_unit(item.unit)
+        for item in items if normalize_commission_unit(item.unit)
+    }
+    if not employee_codes or not product_codes or not units:
+        return {}
+    candidates = {}
+    costs = SalesProductCost.query.filter(
+        SalesProductCost.organization_id == organization_id,
+        SalesProductCost.employee_code.in_(employee_codes),
+        func.upper(SalesProductCost.product_code).in_(product_codes),
+        SalesProductCost.unit.in_(units),
+    ).all()
+    for cost in costs:
+        key = (cost.product_code.strip().upper(), cost.unit)
+        candidates.setdefault(key, set()).add(cost.cost_price)
+    return {
+        key: next(iter(prices)) if len(prices) == 1 else None
+        for key, prices in candidates.items()
+    }
+
+
+def snapshot_order_item_costs(order, only_missing=True):
+    items = [
+        item for item in order.items
+        if not only_missing or item.cost_price_snapshot is None
+    ]
+    if not order.sales_user_id or not items:
+        return
+    lookup = commission_cost_lookup(
+        order.organization_id,
+        order.sales_user_id,
+        items,
+    )
+    for item in items:
+        key = (
+            (item.product_code or '').strip().upper(),
+            normalize_commission_unit(item.unit),
+        )
+        item.cost_price_snapshot = lookup.get(key)
+
+
+def backfill_missing_commission_snapshots(organization_id, user_id=None):
+    query = Order.query.options(selectinload(Order.items)).filter(
+        Order.organization_id == organization_id,
+    )
+    if user_id is not None:
+        query = query.filter(Order.sales_user_id == user_id)
+    orders = query.all()
+    items_by_user = {}
+    for order in orders:
+        if not order.sales_user_id:
+            continue
+        items_by_user.setdefault(order.sales_user_id, []).extend(
+            item for item in order.items if item.cost_price_snapshot is None
+        )
+    for sales_user_id, items in items_by_user.items():
+        lookup = commission_cost_lookup(organization_id, sales_user_id, items)
+        for item in items:
+            key = (
+                (item.product_code or '').strip().upper(),
+                normalize_commission_unit(item.unit),
+            )
+            item.cost_price_snapshot = lookup.get(key)
+
+
+def order_commission_summary(order):
+    if order.status != 'Hoàn tất':
+        return {'status': 'not_completed', 'commission': None, 'missing_items': 0}
+    if (order.paid_amount or 0) < (order.total_amount or 0):
+        return {'status': 'not_fully_paid', 'commission': None, 'missing_items': 0}
+    if not order.sales_user_id:
+        return {'status': 'missing_sales', 'commission': None, 'missing_items': 0}
+    if order.commission_override is not None:
+        return {
+            'status': 'overridden',
+            'commission': order.commission_override,
+            'missing_items': 0,
+        }
+    if not order.items:
+        return {'status': 'missing_cost', 'commission': None, 'missing_items': 1}
+
+    subtotal = sum(max(item.quantity, 0) * max(item.unit_price, 0) for item in order.items)
+    if subtotal <= 0:
+        return {'status': 'missing_cost', 'commission': None, 'missing_items': len(order.items)}
+    discount = min(max(order.discount_amount or 0, 0), subtotal)
+    commission = 0
+    missing_items = 0
+    for item in order.items:
+        if item.cost_price_snapshot is None:
+            missing_items += 1
+            continue
+        gross = max(item.quantity, 0) * max(item.unit_price, 0)
+        allocated_discount = discount * gross / subtotal
+        net_revenue = max(gross - allocated_discount, 0)
+        cost_total = max(item.quantity, 0) * max(item.cost_price_snapshot, 0)
+        commission += max(net_revenue - cost_total, 0)
+    if missing_items:
+        return {
+            'status': 'missing_cost',
+            'commission': None,
+            'missing_items': missing_items,
+        }
+    return {'status': 'calculated', 'commission': round(commission), 'missing_items': 0}
 
 
 def update_customer_points(customer_id):
@@ -2029,8 +2356,12 @@ def create_order(customer_id):
         try:
             discount_amount = float(request.form.get('discount_amount') or 0)
             vat_amount = float(request.form.get('vat_amount') or 0)
+            paid_amount = float(request.form.get('paid_amount') or 0)
         except ValueError:
-            flash('Chiết khấu và VAT cần là số hợp lệ.', 'danger')
+            flash('Chiết khấu, VAT và số tiền đã thu cần là số hợp lệ.', 'danger')
+            return redirect(url_for('create_order', customer_id=customer.id))
+        if not all(math.isfinite(value) for value in (discount_amount, vat_amount, paid_amount)) or paid_amount < 0:
+            flash('Số tiền đã thu phải là số không âm hợp lệ.', 'danger')
             return redirect(url_for('create_order', customer_id=customer.id))
         items = []
         for code, name, unit, qty, price in zip(request.form.getlist('product_code'), request.form.getlist('product_name'), request.form.getlist('unit'), request.form.getlist('quantity'), request.form.getlist('unit_price')):
@@ -2055,10 +2386,16 @@ def create_order(customer_id):
             note=request.form.get('note', '').strip(),
             delivery_address=request.form.get('delivery_address', '').strip(), payment_details=request.form.get('payment_details', '').strip(),
             discount_amount=max(discount_amount, 0), vat_amount=max(vat_amount, 0),
+            paid_amount=paid_amount,
+            sales_user_id=(
+                current_user().id if current_user().role == 'sales'
+                else customer.assigned_user_id
+            ),
         )
         db.session.add(order)
         order.items.extend(items)
         db.session.flush()
+        snapshot_order_item_costs(order)
         record_audit('order.create', 'Order', order.id, {'customer_id': customer.id, 'total_amount': total_amount})
         db.session.commit()
         update_customer_points(customer.id)
@@ -2084,6 +2421,50 @@ def update_order_status(order_id):
     return redirect(request.referrer or url_for('orders'))
 
 
+@app.route('/orders/<int:order_id>/payment', methods=['POST'])
+def update_order_payment(order_id):
+    order = Order.query.join(Customer).filter(
+        Order.id == order_id,
+        Order.organization_id == active_organization_id(),
+        Customer.id.in_(visible_customer_query().with_entities(Customer.id)),
+    ).first_or_404()
+    if current_user().role != 'admin' and order.sales_user_id != current_user().id:
+        return 'Bạn không có quyền cập nhật thanh toán cho đơn này.', 403
+    try:
+        paid_amount = float(request.form.get('paid_amount') or 0)
+    except ValueError:
+        flash('Số tiền đã thu phải là số hợp lệ.', 'danger')
+        return redirect(url_for('commission_order_detail', order_id=order.id))
+    if not math.isfinite(paid_amount) or paid_amount < 0:
+        flash('Số tiền đã thu phải là số không âm hợp lệ.', 'danger')
+        return redirect(url_for('commission_order_detail', order_id=order.id))
+    order.paid_amount = paid_amount
+    record_audit('order.payment_update', 'Order', order.id, {'paid_amount': paid_amount})
+    db.session.commit()
+    flash('Đã cập nhật số tiền khách đã thanh toán.', 'success')
+    return redirect(url_for('commission_order_detail', order_id=order.id))
+
+
+@app.route('/orders/<int:order_id>/commission')
+def commission_order_detail(order_id):
+    order = Order.query.options(
+        selectinload(Order.items),
+        selectinload(Order.customer),
+    ).join(Customer).filter(
+        Order.id == order_id,
+        Order.organization_id == active_organization_id(),
+        Customer.id.in_(visible_customer_query().with_entities(Customer.id)),
+    ).first_or_404()
+    if current_user().role != 'admin' and order.sales_user_id != current_user().id:
+        return 'Không tìm thấy đơn hàng.', 404
+    return render_template(
+        'commission_order_detail.html',
+        order=order,
+        commission_summary=order_commission_summary(order),
+        is_commission_admin=current_user().role == 'admin',
+    )
+
+
 @app.route('/orders/<int:order_id>')
 def order_document(order_id):
     order = Order.query.join(Customer).filter(
@@ -2093,7 +2474,114 @@ def order_document(order_id):
     ).first()
     if not order:
         return 'Không tìm thấy đơn hàng.', 404
-    return render_template('order_document.html', order=order)
+    return render_template(
+        'order_document.html',
+        order=order,
+        commission_summary=order_commission_summary(order),
+        is_commission_admin=current_user().role == 'admin',
+    )
+
+
+@app.route('/orders/<int:order_id>/commission-override', methods=['POST'])
+def override_order_commission(order_id):
+    order = Order.query.filter_by(
+        id=order_id,
+        organization_id=active_organization_id(),
+    ).first_or_404()
+    if order.status != 'Hoàn tất' or (order.paid_amount or 0) < (order.total_amount or 0):
+        flash('Chỉ điều chỉnh hoa hồng khi đơn đã hoàn tất và thu đủ tiền.', 'warning')
+        return redirect(url_for('commission_order_detail', order_id=order.id))
+    try:
+        value = float(request.form.get('commission_override') or '')
+    except ValueError:
+        flash('Hoa hồng điều chỉnh phải là số hợp lệ.', 'danger')
+        return redirect(url_for('order_document', order_id=order.id))
+    reason = (request.form.get('reason') or '').strip()
+    if not math.isfinite(value) or value < 0 or not reason:
+        flash('Hoa hồng phải không âm và cần ghi rõ lý do điều chỉnh.', 'danger')
+        return redirect(url_for('commission_order_detail', order_id=order.id))
+    order.commission_override = value
+    order.commission_override_reason = reason[:400]
+    order.commission_override_by = current_user().id
+    order.commission_override_at = datetime.utcnow()
+    record_audit('commission.order_override', 'Order', order.id, {
+        'commission': value,
+        'reason': order.commission_override_reason,
+    })
+    db.session.commit()
+    flash('Đã lưu điều chỉnh hoa hồng.', 'success')
+    return redirect(url_for('commission_order_detail', order_id=order.id))
+
+
+@app.route('/reports/commission')
+def commission_report():
+    user = current_user()
+    organization_id = active_organization_id()
+    start_value = (request.args.get('start') or '').strip()
+    end_value = (request.args.get('end') or '').strip()
+    try:
+        start_date = datetime.strptime(start_value, '%Y-%m-%d').date() if start_value else None
+        end_date = datetime.strptime(end_value, '%Y-%m-%d').date() if end_value else None
+    except ValueError:
+        flash('Ngày lọc báo cáo không hợp lệ.', 'danger')
+        return redirect(url_for('commission_report'))
+    if start_date and end_date and end_date < start_date:
+        flash('Ngày kết thúc phải sau hoặc bằng ngày bắt đầu.', 'danger')
+        return redirect(url_for('commission_report'))
+
+    query = Order.query.options(
+        selectinload(Order.items),
+        selectinload(Order.customer),
+        selectinload(Order.sales_user),
+    ).filter(Order.organization_id == organization_id)
+    if user.role != 'admin':
+        query = query.filter(Order.sales_user_id == user.id)
+    if start_date:
+        query = query.filter(Order.created_at >= datetime.combine(start_date, datetime.min.time()))
+    if end_date:
+        query = query.filter(
+            Order.created_at < datetime.combine(end_date + timedelta(days=1), datetime.min.time())
+        )
+    orders_list = query.order_by(Order.created_at.desc(), Order.id.desc()).all()
+    report_rows = []
+    sales_totals = {}
+    commission_total = 0
+    calculated_count = 0
+    missing_count = 0
+    pending_count = 0
+    for order in orders_list:
+        summary = order_commission_summary(order)
+        report_rows.append({'order': order, 'summary': summary})
+        if summary['commission'] is not None:
+            commission_total += summary['commission']
+            calculated_count += 1
+            bucket = sales_totals.setdefault(order.sales_user_id, {
+                'sales_user': order.sales_user,
+                'commission': 0,
+                'orders': 0,
+            })
+            bucket['commission'] += summary['commission']
+            bucket['orders'] += 1
+        elif summary['status'] in {'missing_cost', 'missing_sales'}:
+            missing_count += 1
+        else:
+            pending_count += 1
+    return render_template(
+        'commission_report.html',
+        report_rows=report_rows,
+        sales_totals=sorted(
+            sales_totals.values(),
+            key=lambda row: row['commission'],
+            reverse=True,
+        ),
+        commission_total=commission_total,
+        calculated_count=calculated_count,
+        missing_count=missing_count,
+        pending_count=pending_count,
+        start_value=start_value,
+        end_value=end_value,
+        is_commission_admin=user.role == 'admin',
+    )
 
 
 @app.route('/orders/<int:order_id>/export.pdf')
@@ -2211,7 +2699,218 @@ def delete_customer(c_id):
 @app.route('/settings')
 def settings():
     items = Setting.query.filter_by(organization_id=active_organization_id()).order_by(Setting.key).all()
-    return render_template('settings.html', items=items)
+    organization_id = active_organization_id()
+    sheet_setting = Setting.query.filter_by(
+        organization_id=organization_id,
+        key='COMMISSION_GOOGLE_SHEET_URL',
+    ).first()
+    last_sync = Setting.query.filter_by(
+        organization_id=organization_id,
+        key='COMMISSION_GOOGLE_SHEET_LAST_SYNC',
+    ).first()
+    employee_codes = [
+        row[0] for row in db.session.query(SalesProductCost.employee_code).filter_by(
+            organization_id=organization_id,
+        ).distinct().order_by(SalesProductCost.employee_code).all()
+    ]
+    mappings = {
+        mapping.employee_code: mapping.user_id
+        for mapping in SalesCostMapping.query.filter_by(
+            organization_id=organization_id,
+        ).all()
+    }
+    sales_users = User.query.filter_by(
+        organization_id=organization_id,
+        role='sales',
+        is_active=True,
+    ).order_by(User.username).all()
+    return render_template(
+        'settings.html',
+        items=items,
+        commission_sheet_url=sheet_setting.value if sheet_setting else '',
+        commission_last_sync=last_sync.value if last_sync else '',
+        commission_employee_codes=employee_codes,
+        commission_mappings=mappings,
+        commission_sales_users=sales_users,
+    )
+
+
+@app.route('/settings/commission-sheet', methods=['POST'])
+def save_commission_sheet():
+    raw_url = (request.form.get('sheet_url') or '').strip()
+    try:
+        spreadsheet_id, gid = commission_sheet_location(raw_url)
+    except ValueError as exc:
+        flash(str(exc), 'danger')
+        return redirect(url_for('settings'))
+    setting = Setting.query.filter_by(
+        organization_id=active_organization_id(),
+        key='COMMISSION_GOOGLE_SHEET_URL',
+    ).first()
+    canonical_url = (
+        f'https://docs.google.com/spreadsheets/d/{spreadsheet_id}/edit?gid={gid}'
+    )
+    if setting:
+        setting.value = canonical_url
+    else:
+        db.session.add(Setting(
+            organization_id=active_organization_id(),
+            key='COMMISSION_GOOGLE_SHEET_URL',
+            value=canonical_url,
+            description='Link Google Sheets bảng giá vốn',
+        ))
+    record_audit('commission.sheet_configure', 'Setting', 'COMMISSION_GOOGLE_SHEET_URL')
+    db.session.commit()
+    flash('Đã lưu link Google Sheets bảng giá vốn.', 'success')
+    return redirect(url_for('settings'))
+
+
+@app.route('/settings/commission-sheet/sync', methods=['POST'])
+def sync_commission_sheet():
+    organization_id = active_organization_id()
+    setting = Setting.query.filter_by(
+        organization_id=organization_id,
+        key='COMMISSION_GOOGLE_SHEET_URL',
+    ).first()
+    if not setting or not setting.value:
+        flash('Hãy lưu link Google Sheets trước khi đồng bộ.', 'warning')
+        return redirect(url_for('settings'))
+    try:
+        spreadsheet_id, gid = commission_sheet_location(setting.value)
+        parsed = parse_commission_sheet_csv(
+            fetch_commission_sheet_csv(spreadsheet_id, gid)
+        )
+    except ValueError as exc:
+        logger.warning('Commission cost sheet sync failed for organization %s: %s', organization_id, exc)
+        flash(f'Không đồng bộ được bảng giá: {exc}', 'danger')
+        return redirect(url_for('settings'))
+
+    employee_codes = sorted(parsed['employees'])
+    SalesProductCost.query.filter(
+        SalesProductCost.organization_id == organization_id,
+        SalesProductCost.employee_code.in_(employee_codes),
+    ).delete(synchronize_session=False)
+    for (employee_code, product_code, unit), price in parsed['prices'].items():
+        db.session.add(SalesProductCost(
+            organization_id=organization_id,
+            employee_code=employee_code,
+            product_code=product_code,
+            unit=unit,
+            cost_price=price,
+        ))
+    for employee_code in employee_codes:
+        exact_user = User.query.filter(
+            User.organization_id == organization_id,
+            User.role == 'sales',
+            User.is_active.is_(True),
+            func.lower(User.username) == employee_code.casefold(),
+        ).first()
+        if exact_user and not SalesCostMapping.query.filter_by(
+            organization_id=organization_id,
+            employee_code=employee_code,
+        ).first():
+            db.session.add(SalesCostMapping(
+                organization_id=organization_id,
+                employee_code=employee_code,
+                user_id=exact_user.id,
+            ))
+    last_sync = Setting.query.filter_by(
+        organization_id=organization_id,
+        key='COMMISSION_GOOGLE_SHEET_LAST_SYNC',
+    ).first()
+    sync_summary = (
+        f'{datetime.utcnow():%Y-%m-%d %H:%M UTC}; '
+        f'{len(parsed["prices"])} giá; {parsed["blank_cost_rows"]} dòng chưa có giá'
+    )
+    if last_sync:
+        last_sync.value = sync_summary
+    else:
+        db.session.add(Setting(
+            organization_id=organization_id,
+            key='COMMISSION_GOOGLE_SHEET_LAST_SYNC',
+            value=sync_summary,
+            description='Kết quả đồng bộ bảng giá vốn gần nhất',
+        ))
+    mapped_users = db.session.query(SalesCostMapping.user_id).filter_by(
+        organization_id=organization_id,
+    ).distinct().all()
+    for (user_id,) in mapped_users:
+        backfill_missing_commission_snapshots(organization_id, user_id)
+    record_audit('commission.sheet_sync', 'Setting', 'COMMISSION_GOOGLE_SHEET_URL', {
+        'price_rows': len(parsed['prices']),
+        'blank_cost_rows': parsed['blank_cost_rows'],
+        'employee_count': len(employee_codes),
+    })
+    db.session.commit()
+    unmapped = [
+        employee for employee in employee_codes
+        if not SalesCostMapping.query.filter_by(
+            organization_id=organization_id,
+            employee_code=employee,
+        ).first()
+    ]
+    message = (
+        f'Đã đồng bộ {len(parsed["prices"])} giá vốn; '
+        f'{parsed["blank_cost_rows"]} dòng đang trống giá.'
+    )
+    if unmapped:
+        message += ' Chưa ghép nhân viên: ' + ', '.join(unmapped) + '.'
+        flash(message, 'warning')
+    else:
+        flash(message, 'success')
+    return redirect(url_for('settings'))
+
+
+@app.route('/settings/commission-sheet/map', methods=['POST'])
+def map_commission_employee():
+    organization_id = active_organization_id()
+    employee_code = (request.form.get('employee_code') or '').strip()
+    user_id = request.form.get('user_id', type=int)
+    if not employee_code:
+        flash('Mã nhân viên trong bảng tính không hợp lệ.', 'danger')
+        return redirect(url_for('settings'))
+    mapping = SalesCostMapping.query.filter_by(
+        organization_id=organization_id,
+        employee_code=employee_code,
+    ).first()
+    if not user_id:
+        if mapping:
+            db.session.delete(mapping)
+            record_audit('commission.employee_unmap', 'SalesCostMapping', mapping.id)
+            db.session.commit()
+            flash('Đã bỏ ghép mã nhân viên.', 'success')
+        return redirect(url_for('settings'))
+    user = User.query.filter_by(
+        id=user_id,
+        organization_id=organization_id,
+        role='sales',
+        is_active=True,
+    ).first()
+    if not user:
+        flash('Tài khoản Sales được chọn không hợp lệ hoặc đã bị khóa.', 'danger')
+        return redirect(url_for('settings'))
+    if not SalesProductCost.query.filter_by(
+        organization_id=organization_id,
+        employee_code=employee_code,
+    ).first():
+        flash('Chưa có giá vốn đã đồng bộ cho mã nhân viên này.', 'warning')
+        return redirect(url_for('settings'))
+    if mapping:
+        mapping.user_id = user.id
+    else:
+        mapping = SalesCostMapping(
+            organization_id=organization_id,
+            employee_code=employee_code,
+            user_id=user.id,
+        )
+        db.session.add(mapping)
+    backfill_missing_commission_snapshots(organization_id, user.id)
+    record_audit('commission.employee_map', 'SalesCostMapping', mapping.id or employee_code, {
+        'user_id': user.id,
+    })
+    db.session.commit()
+    flash(f'Đã ghép mã nhân viên {employee_code} với tài khoản Sales.', 'success')
+    return redirect(url_for('settings'))
 
 
 @app.route('/settings/add', methods=['POST'])
@@ -2470,6 +3169,7 @@ def serialize_customer(c):
 def serialize_order(o):
     return {
         'id': o.id, 'code': o.code, 'total_amount': o.total_amount,
+        'paid_amount': o.paid_amount or 0,
         'status': o.status, 'note': o.note,
         'delivery_address': o.delivery_address,
         'discount_amount': o.discount_amount, 'vat_amount': o.vat_amount,
@@ -2629,10 +3329,18 @@ def api_create_order():
         except (ValueError, TypeError):
             return {'error': 'Số lượng / đơn giá không hợp lệ.'}, 400
         items.append(item)
-    discount = max(float(data.get('discount_amount') or 0), 0)
-    vat = max(float(data.get('vat_amount') or 0), 0)
+    try:
+        discount = max(float(data.get('discount_amount') or 0), 0)
+        vat = max(float(data.get('vat_amount') or 0), 0)
+        paid_amount = float(data.get('paid_amount') or 0)
+    except (ValueError, TypeError):
+        return {'error': 'Chiết khấu, VAT hoặc số tiền đã thu không hợp lệ.'}, 400
+    if not all(math.isfinite(value) for value in (discount, vat, paid_amount)) or paid_amount < 0:
+        return {'error': 'Số tiền đã thu phải là số không âm hợp lệ.'}, 400
     total = max(sum(i.quantity * i.unit_price for i in items) - discount + vat, 0)
+    api_user = api_current_user()
     order = Order(
+        organization_id=api_user.organization_id,
         customer_id=c.id,
         code=f"DH{datetime.utcnow():%Y%m%d%H%M%S}{c.id}",
         total_amount=total, status=data.get('status') or 'Mới',
@@ -2640,9 +3348,15 @@ def api_create_order():
         delivery_address=(data.get('delivery_address') or '').strip(),
         payment_details=(data.get('payment_details') or '').strip(),
         discount_amount=discount, vat_amount=vat,
+        paid_amount=paid_amount,
+        sales_user_id=(
+            api_user.id if api_user.role == 'sales' else c.assigned_user_id
+        ),
     )
     db.session.add(order)
     order.items.extend(items)
+    db.session.flush()
+    snapshot_order_item_costs(order)
     db.session.commit()
     update_customer_points(c.id)
     return {'order': serialize_order(order)}, 201

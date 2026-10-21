@@ -258,3 +258,27 @@ Khi muốn đổi domain mới (VD: crmhay.vn):
 - [Render Docs](https://render.com/docs)
 - [Cloudflare DNS](https://www.cloudflare.com/learning/dns/)
 - [Mắt Bào Support](https://support.matbao.vn)
+
+---
+
+## Bảng giá vốn và hoa hồng
+
+1. Trong Google Sheets, chia sẻ quyền **Người xem – Bất kỳ ai có đường liên kết**.
+   CRM chỉ đọc bảng khi Admin bấm đồng bộ; không cần chia sẻ quyền chỉnh sửa hay
+   lưu thông tin đăng nhập Google trong CRM.
+2. Đăng nhập CRM bằng Admin → **Cài đặt** → nhập link trang tính `GiaVon` có `gid`
+   → **Lưu link bảng giá** → **Đồng bộ giá vốn ngay**.
+3. Ghép mã ở cột **Nhân viên** của Sheet với tài khoản Sales trong cùng trang Cài
+   đặt. Giá được đối chiếu theo mã nhân viên + mã sản phẩm + ĐVT.
+4. Khi tạo đơn, CRM lưu Sales phụ trách, số tiền đã thu và chụp giá vốn từng dòng.
+   Nếu bảng giá thay đổi, đơn đã có snapshot không bị tính lại. Dùng báo cáo hoa
+   hồng để theo dõi; Admin có thể nhập số đã thu cho đơn cũ tại phần chi tiết.
+
+Hoa hồng tự động chỉ tính khi đơn ở trạng thái **Hoàn tất**, tiền đã thu bằng hoặc
+lớn hơn tổng thanh toán, đã ghép được Sales và mọi dòng hàng có giá vốn. CRM phân
+bổ chiết khấu theo tỷ trọng doanh thu từng dòng, không cộng VAT vào hoa hồng, và
+không tính lỗ của dòng hàng thành hoa hồng âm. Nếu thiếu giá vốn, thiếu Sales hoặc
+đơn chưa đủ điều kiện, báo cáo nêu rõ trạng thái và không cộng số ước tính.
+Admin có thể điều chỉnh hoa hồng cho đơn đủ điều kiện, bắt buộc ghi lý do và có
+nhật ký kiểm toán. Sales chỉ xem hoa hồng của các đơn được gắn với tài khoản của
+mình; Admin xem tổng hợp trong tổ chức.

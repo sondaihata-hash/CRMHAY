@@ -1,0 +1,299 @@
+import uuid
+from types import SimpleNamespace
+
+import pytest
+from werkzeug.security import generate_password_hash
+
+import app as crm
+from app import (
+    Customer,
+    Order,
+    OrderItem,
+    SalesCostMapping,
+    SalesProductCost,
+    Setting,
+    User,
+    app,
+    db,
+    order_commission_summary,
+    parse_commission_sheet_csv,
+)
+from auth_helpers import csrf_token, ensure_test_admin, login_admin
+
+
+def test_cost_sheet_parser_handles_vietnamese_headers_units_and_grouping():
+    imported = parse_commission_sheet_csv(
+        'Nhân viên,Mã sản phẩm,Tên sản phẩm,ĐVT,Giá vốn\n'
+        '0707866676,I431,Sơn đá IHATA,lon,223.441\n'
+        '0707866676,I431,Sơn đá IHATA,thùng,931.000\n'
+        '0707866676,IBT-01,Sơn hiệu ứng,thùng,\n'
+    )
+
+    assert imported['employees'] == {'0707866676'}
+    assert imported['prices'] == {
+        ('0707866676', 'I431', 'lon'): 223441,
+        ('0707866676', 'I431', 'thùng'): 931000,
+    }
+    assert imported['blank_cost_rows'] == 1
+
+
+def test_cost_sheet_parser_rejects_incomplete_or_ambiguous_data():
+    with pytest.raises(ValueError, match='Thiếu cột'):
+        parse_commission_sheet_csv('Employee,Product\nA,I431\n')
+
+    with pytest.raises(ValueError, match='giá vốn không hợp lệ'):
+        parse_commission_sheet_csv(
+            'Nhân viên,Mã sản phẩm,ĐVT,Giá vốn\nA,I431,lon,abc\n'
+        )
+
+    with pytest.raises(ValueError, match='giá vốn khác nhau'):
+        parse_commission_sheet_csv(
+            'Nhân viên,Mã sản phẩm,ĐVT,Giá vốn\n'
+            'A,I431,lon,100\nA,I431,lon,200\n'
+        )
+
+
+def test_commission_requires_completed_fully_paid_order_and_all_costs():
+    items = [
+        SimpleNamespace(quantity=2, unit_price=100, cost_price_snapshot=60),
+        SimpleNamespace(quantity=1, unit_price=100, cost_price_snapshot=120),
+    ]
+    order = SimpleNamespace(
+        status='Hoàn tất',
+        paid_amount=270,
+        total_amount=270,
+        sales_user_id=1,
+        commission_override=None,
+        discount_amount=30,
+        vat_amount=20,
+        items=items,
+    )
+
+    result = order_commission_summary(order)
+    assert result == {'status': 'calculated', 'commission': 60, 'missing_items': 0}
+
+    order.status = 'Đang xử lý'
+    assert order_commission_summary(order)['status'] == 'not_completed'
+    order.status = 'Hoàn tất'
+    order.paid_amount = 269
+    assert order_commission_summary(order)['status'] == 'not_fully_paid'
+    order.paid_amount = 270
+    items[1].cost_price_snapshot = None
+    assert order_commission_summary(order) == {
+        'status': 'missing_cost',
+        'commission': None,
+        'missing_items': 1,
+    }
+
+
+def test_sheet_sync_maps_employee_and_backfills_only_missing_snapshots(monkeypatch):
+    suffix = uuid.uuid4().hex[:12]
+    employee_code = f'employee-{suffix}'
+    sales_username = f'sales_{suffix}'
+    order_code = f'commission_{suffix}'
+    client = login_admin(app.test_client())
+    with app.app_context():
+        admin = User.query.filter_by(username='test_admin').first()
+        assert admin
+        sales = User(
+            username=sales_username,
+            password_hash=generate_password_hash('SalesPass123!'),
+            role='sales',
+            organization_id=admin.organization_id,
+        )
+        db.session.add(sales)
+        db.session.flush()
+        customer = Customer(
+            name=f'Commission customer {suffix}',
+            assigned_user_id=sales.id,
+            organization_id=admin.organization_id,
+        )
+        sheet_setting = Setting(
+            organization_id=admin.organization_id,
+            key='COMMISSION_GOOGLE_SHEET_URL',
+            value='https://docs.google.com/spreadsheets/d/sheet-id/edit?gid=1',
+        )
+        db.session.add_all([sales, customer, sheet_setting])
+        db.session.flush()
+        order = Order(
+            organization_id=admin.organization_id,
+            customer_id=customer.id,
+            sales_user_id=sales.id,
+            code=order_code,
+            total_amount=300000,
+            paid_amount=300000,
+            status='Hoàn tất',
+        )
+        order.items.append(OrderItem(
+            product_code='I431',
+            product_name='Sơn đá IHATA',
+            unit='lon',
+            quantity=1,
+            unit_price=300000,
+        ))
+        db.session.add(order)
+        db.session.commit()
+        admin_org_id = admin.organization_id
+        sales_id, customer_id, order_id, sheet_setting_id = (
+            sales.id, customer.id, order.id, sheet_setting.id,
+        )
+
+    csv_text = (
+        'Nhân viên,Mã sản phẩm,Tên sản phẩm,ĐVT,Giá vốn\n'
+        f'{employee_code},I431,Sơn đá IHATA,lon,223.441\n'
+    )
+    monkeypatch.setattr(crm, 'fetch_commission_sheet_csv', lambda *_: csv_text)
+    token = csrf_token(client, '/settings')
+    response = client.post(
+        '/settings/commission-sheet/sync',
+        data={'_csrf_token': token},
+    )
+    assert response.status_code == 302
+    response = client.post(
+        '/settings/commission-sheet/map',
+        data={
+            '_csrf_token': token,
+            'employee_code': employee_code,
+            'user_id': sales_id,
+        },
+    )
+    assert response.status_code == 302
+    response = client.post(
+        f'/orders/create/{customer_id}',
+        data={
+            '_csrf_token': token,
+            'product_code': 'I431',
+            'product_name': 'Sơn đá IHATA',
+            'unit': 'lon',
+            'quantity': '1',
+            'unit_price': '300000',
+            'discount_amount': '0',
+            'vat_amount': '0',
+            'paid_amount': '0',
+            'status': 'Hoàn tất',
+        },
+    )
+    assert response.status_code == 302
+    created_order_id = int(response.headers['Location'].rstrip('/').rsplit('/', 1)[-1])
+    with app.app_context():
+        item = OrderItem.query.filter_by(order_id=order_id).one()
+        order = db.session.get(Order, order_id)
+        assert item.cost_price_snapshot == 223441
+        assert order_commission_summary(order) == {
+            'status': 'calculated',
+            'commission': 76559,
+            'missing_items': 0,
+        }
+        created_order = db.session.get(Order, created_order_id)
+        assert created_order.sales_user_id == sales_id
+        assert created_order.items[0].cost_price_snapshot == 223441
+        assert order_commission_summary(created_order)['status'] == 'not_fully_paid'
+        assert SalesCostMapping.query.filter_by(
+            organization_id=admin_org_id,
+            employee_code=employee_code,
+            user_id=sales_id,
+        ).count() == 1
+        assert SalesProductCost.query.filter_by(
+            organization_id=admin_org_id,
+            employee_code=employee_code,
+        ).count() == 1
+
+    response = client.post(
+        f'/orders/{created_order_id}/payment',
+        data={'_csrf_token': token, 'paid_amount': '300000'},
+    )
+    assert response.status_code == 302
+    with app.app_context():
+        created_order = db.session.get(Order, created_order_id)
+        assert order_commission_summary(created_order) == {
+            'status': 'calculated',
+            'commission': 76559,
+            'missing_items': 0,
+        }
+        for order in Order.query.filter_by(customer_id=customer_id).all():
+            db.session.delete(order)
+        db.session.delete(db.session.get(Customer, customer_id))
+        SalesProductCost.query.filter_by(
+            organization_id=admin_org_id,
+            employee_code=employee_code,
+        ).delete()
+        SalesCostMapping.query.filter_by(
+            organization_id=admin_org_id,
+            employee_code=employee_code,
+        ).delete()
+        db.session.delete(db.session.get(Setting, sheet_setting_id))
+        db.session.delete(db.session.get(User, sales_id))
+        db.session.commit()
+
+
+def test_sales_report_is_scoped_to_order_sales_owner():
+    suffix = uuid.uuid4().hex
+    ensure_test_admin()
+    with app.app_context():
+        admin = User.query.filter_by(username='test_admin').first()
+        user_a = User(
+            username=f'sales_a_{suffix}',
+            password_hash=generate_password_hash('SalesPass123!'),
+            role='sales',
+            organization_id=admin.organization_id,
+        )
+        user_b = User(
+            username=f'sales_b_{suffix}',
+            password_hash=generate_password_hash('SalesPass123!'),
+            role='sales',
+            organization_id=admin.organization_id,
+        )
+        customer_a = Customer(
+            name=f'A {suffix}', assigned_user=user_a,
+            organization_id=admin.organization_id,
+        )
+        customer_b = Customer(
+            name=f'B {suffix}', assigned_user=user_b,
+            organization_id=admin.organization_id,
+        )
+        db.session.add_all([user_a, user_b, customer_a, customer_b])
+        db.session.flush()
+        order_a = Order(
+            organization_id=admin.organization_id,
+            customer_id=customer_a.id,
+            sales_user_id=user_a.id,
+            code=f'ORDER_A_{suffix}',
+            total_amount=100,
+            status='Mới',
+        )
+        order_b = Order(
+            organization_id=admin.organization_id,
+            customer_id=customer_b.id,
+            sales_user_id=user_b.id,
+            code=f'ORDER_B_{suffix}',
+            total_amount=100,
+            status='Mới',
+        )
+        db.session.add_all([order_a, order_b])
+        db.session.commit()
+        user_a_id, user_b_id = user_a.id, user_b.id
+        customer_a_id, customer_b_id = customer_a.id, customer_b.id
+        order_a_id, order_b_id = order_a.id, order_b.id
+
+    try:
+        client = app.test_client()
+        assert client.post(
+            '/login',
+            data={'username': f'sales_a_{suffix}', 'password': 'SalesPass123!'},
+        ).status_code == 302
+        response = client.get('/reports/commission')
+        assert response.status_code == 200
+        text = response.get_data(as_text=True)
+        assert f'ORDER_A_{suffix}' in text
+        assert f'ORDER_B_{suffix}' not in text
+        assert client.get(f'/orders/{order_b_id}/commission').status_code == 404
+        assert client.get(f'/orders/{order_a_id}/commission').status_code == 200
+    finally:
+        with app.app_context():
+            db.session.delete(db.session.get(Order, order_a_id))
+            db.session.delete(db.session.get(Order, order_b_id))
+            db.session.delete(db.session.get(Customer, customer_a_id))
+            db.session.delete(db.session.get(Customer, customer_b_id))
+            db.session.delete(db.session.get(User, user_a_id))
+            db.session.delete(db.session.get(User, user_b_id))
+            db.session.commit()

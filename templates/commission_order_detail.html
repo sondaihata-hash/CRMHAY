@@ -1,0 +1,93 @@
+{% extends 'base.html' %}
+{% block content %}
+  <div class="section-header">
+    <div>
+      <p class="kpi-label mb-2">Theo dõi hoa hồng</p>
+      <h1 class="page-title">{{ order.code }}</h1>
+      <p class="text-secondary mt-2 mb-0">{{ order.customer.name }} · {{ order.created_at.strftime('%d/%m/%Y %H:%M') }}</p>
+    </div>
+    <div class="toolbar">
+      <a class="btn secondary-btn" href="{{ url_for('commission_report') }}">Quay lại báo cáo</a>
+      <a class="btn secondary-btn" href="{{ url_for('order_document', order_id=order.id) }}">Mở đơn hàng</a>
+    </div>
+  </div>
+
+  <div class="row g-4">
+    <div class="col-lg-7">
+      <section class="panel table-card">
+        <div class="customer-list-toolbar"><span>Sản phẩm trong đơn</span><span>{{ order.status }}</span></div>
+        <div class="table-responsive">
+          <table class="table mb-0 align-middle">
+            <thead><tr><th>Mã hàng</th><th>Sản phẩm</th><th>ĐVT</th><th class="text-end">SL</th><th class="text-end">Giá bán</th><th class="text-end">Thành tiền</th></tr></thead>
+            <tbody>
+              {% for item in order.items %}
+                <tr>
+                  <td>{{ item.product_code or '—' }}</td>
+                  <td>{{ item.product_name }}</td>
+                  <td>{{ item.unit or '—' }}</td>
+                  <td class="text-end">{{ item.quantity }}</td>
+                  <td class="text-end">{{ '{:,.0f}'.format(item.unit_price) }} đ</td>
+                  <td class="text-end">{{ '{:,.0f}'.format(item.quantity * item.unit_price) }} đ</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <div class="p-3 text-end border-top">
+          <div>Chiết khấu: {{ '{:,.0f}'.format(order.discount_amount or 0) }} đ</div>
+          <div>VAT (không tính vào hoa hồng): {{ '{:,.0f}'.format(order.vat_amount or 0) }} đ</div>
+          <strong>Tổng thanh toán: {{ '{:,.0f}'.format(order.total_amount) }} đ</strong>
+        </div>
+      </section>
+    </div>
+    <div class="col-lg-5">
+      <section class="panel p-4 mb-4">
+        <p class="kpi-label mb-2">Tình trạng hoa hồng</p>
+        {% if commission_summary.status == 'calculated' %}
+          <h2 class="section-title">{{ '{:,.0f}'.format(commission_summary.commission) }} đ</h2>
+          <p class="text-secondary mt-2 mb-0">Lãi sau chiết khấu, không gồm VAT.</p>
+        {% elif commission_summary.status == 'overridden' %}
+          <h2 class="section-title">{{ '{:,.0f}'.format(commission_summary.commission) }} đ</h2>
+          <p class="text-secondary mt-2 mb-0">Số tiền hoa hồng do Admin điều chỉnh.</p>
+          {% if is_commission_admin and order.commission_override_reason %}<p class="small text-secondary mt-2 mb-0">Lý do: {{ order.commission_override_reason }}</p>{% endif %}
+        {% elif commission_summary.status == 'not_completed' %}
+          <div class="alert alert-warning mb-0">Đơn cần chuyển sang trạng thái “Hoàn tất”.</div>
+        {% elif commission_summary.status == 'not_fully_paid' %}
+          <div class="alert alert-warning mb-0">Cần ghi nhận đủ tiền thanh toán trước khi tính hoa hồng.</div>
+        {% elif commission_summary.status == 'missing_sales' %}
+          <div class="alert alert-warning mb-0">Đơn chưa gắn Sales phụ trách.</div>
+        {% else %}
+          <div class="alert alert-warning mb-0">Thiếu giá vốn ở {{ commission_summary.missing_items }} dòng hàng. Bổ sung bảng giá hoặc Admin điều chỉnh hoa hồng.</div>
+        {% endif %}
+      </section>
+
+      <section class="panel p-4 mb-4">
+        <h2 class="section-title">Cập nhật thanh toán</h2>
+        <p class="small text-secondary mt-2">Đã thu {{ '{:,.0f}'.format(order.paid_amount or 0) }} / {{ '{:,.0f}'.format(order.total_amount) }} đ</p>
+        <form method="post" action="{{ url_for('update_order_payment', order_id=order.id) }}" class="row g-2 align-items-end">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <div class="col-8">
+            <label class="form-label" for="paid-amount">Tổng tiền đã nhận</label>
+            <input class="form-control" id="paid-amount" name="paid_amount" type="number" min="0" step="1" value="{{ order.paid_amount or 0 }}" required>
+          </div>
+          <div class="col-4 d-grid"><button class="btn primary-btn">Lưu</button></div>
+        </form>
+      </section>
+
+      {% if is_commission_admin %}
+        <section class="panel p-4">
+          <h2 class="section-title">Điều chỉnh hoa hồng</h2>
+          <p class="small text-secondary mt-2">Chỉ có hiệu lực khi đơn đã hoàn tất và thu đủ tiền. Lý do được lưu vào nhật ký.</p>
+          <form method="post" action="{{ url_for('override_order_commission', order_id=order.id) }}">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <label class="form-label" for="commission-override">Hoa hồng (đ)</label>
+            <input class="form-control mb-3" id="commission-override" name="commission_override" type="number" min="0" step="1" value="{{ order.commission_override if order.commission_override is not none else '' }}" required>
+            <label class="form-label" for="commission-reason">Lý do điều chỉnh</label>
+            <textarea class="form-control mb-3" id="commission-reason" name="reason" maxlength="400" required>{{ order.commission_override_reason or '' }}</textarea>
+            <button class="btn secondary-btn">Lưu điều chỉnh</button>
+          </form>
+        </section>
+      {% endif %}
+    </div>
+  </div>
+{% endblock %}
