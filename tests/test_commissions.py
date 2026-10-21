@@ -14,6 +14,7 @@ from app import (
     Setting,
     User,
     app,
+    commission_sheet_location,
     db,
     order_commission_summary,
     parse_commission_sheet_csv,
@@ -51,6 +52,14 @@ def test_cost_sheet_parser_rejects_incomplete_or_ambiguous_data():
             'Nhân viên,Mã sản phẩm,ĐVT,Giá vốn\n'
             'A,I431,lon,100\nA,I431,lon,200\n'
         )
+
+
+def test_google_sheet_location_accepts_shared_sheet_link():
+    assert commission_sheet_location(
+        'https://docs.google.com/spreadsheets/d/'
+        '1QBWxa8HaDVypQABLgBlIejoj3DLDwFJObRX2TR04u6s/'
+        'edit?gid=27824048#gid=27824048'
+    ) == ('1QBWxa8HaDVypQABLgBlIejoj3DLDwFJObRX2TR04u6s', '27824048')
 
 
 def test_commission_requires_completed_fully_paid_order_and_all_costs():

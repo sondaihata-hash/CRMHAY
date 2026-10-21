@@ -56,6 +56,13 @@
           <div class="kpi-label">Số điện thoại</div>
           <div class="fs-5 fw-semibold">{{ c.phone or '—' }}</div>
         </div>
+        {% if c.phone %}
+        <div class="mb-3">
+          <button type="button" class="btn btn-sm primary-btn" id="copyPersonalZaloPhone" data-phone="{{ c.phone }}">Sao chép số & mở Zalo cá nhân</button>
+          <button type="button" class="btn btn-sm secondary-btn ms-1" id="openPersonalZalo" hidden>Mở Zalo Desktop</button>
+          <div id="personalZaloStatus" class="small text-secondary mt-2" aria-live="polite">Sao chép số, mở Zalo, rồi dán số vào ô tìm kiếm để tự gửi lời mời kết bạn hoặc nhắn tin.</div>
+        </div>
+        {% endif %}
         {% if c.gender %}
         <div class="mb-3">
           <div class="kpi-label">Giới tính</div>
@@ -271,6 +278,41 @@
   {% endif %}
 
   <script>
+    const copyPersonalZaloPhone = document.getElementById('copyPersonalZaloPhone');
+    const openPersonalZalo = document.getElementById('openPersonalZalo');
+    if (copyPersonalZaloPhone && openPersonalZalo) {
+      const status = document.getElementById('personalZaloStatus');
+      copyPersonalZaloPhone.addEventListener('click', async () => {
+        const phone = copyPersonalZaloPhone.dataset.phone;
+        try {
+          if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(phone);
+          } else {
+            const textArea = document.createElement('textarea');
+            textArea.value = phone;
+            textArea.style.position = 'fixed';
+            textArea.style.opacity = '0';
+            document.body.appendChild(textArea);
+            textArea.select();
+            let copied;
+            try {
+              copied = document.execCommand('copy');
+            } finally {
+              textArea.remove();
+            }
+            if (!copied) throw new Error('Trình duyệt không cho phép sao chép số điện thoại.');
+          }
+          status.className = 'small text-success mt-2';
+          status.textContent = 'Đã sao chép số điện thoại. Bấm “Mở Zalo Desktop”, sau đó dán số vào ô tìm kiếm.';
+          openPersonalZalo.hidden = false;
+        } catch (error) {
+          status.className = 'small text-danger mt-2';
+          status.textContent = error.message || 'Không thể sao chép số điện thoại. Hãy thử lại.';
+        }
+      });
+      openPersonalZalo.addEventListener('click', () => window.location.assign('zalo://'));
+    }
+
     const handoffForm = document.getElementById('zaloHandoffForm');
     if (handoffForm) {
       handoffForm.addEventListener('submit', async (event) => {

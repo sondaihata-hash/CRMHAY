@@ -26,3 +26,40 @@ def test_customer_list_contains_zalo_handoff_action():
         db.session.delete(group)
         db.session.delete(customer)
         db.session.commit()
+
+
+def test_customer_detail_offers_manual_personal_zalo_lookup_for_phone():
+    with app.app_context():
+        customer = Customer(name='Personal Zalo Test Customer', phone='0987654321')
+        db.session.add(customer)
+        db.session.commit()
+        customer_id = customer.id
+
+        response = login_admin(app.test_client()).get(f'/customers/{customer_id}')
+        html = response.get_data(as_text=True)
+
+        assert response.status_code == 200
+        assert 'Sao chép số & mở Zalo cá nhân' in html
+        assert 'data-phone="0987654321"' in html
+        assert 'dán số vào ô tìm kiếm' in html
+        assert "window.location.assign('zalo://')" in html
+
+        db.session.delete(customer)
+        db.session.commit()
+
+
+def test_customer_detail_hides_personal_zalo_lookup_without_phone():
+    with app.app_context():
+        customer = Customer(name='No Phone Zalo Test Customer')
+        db.session.add(customer)
+        db.session.commit()
+        customer_id = customer.id
+
+        response = login_admin(app.test_client()).get(f'/customers/{customer_id}')
+        html = response.get_data(as_text=True)
+
+        assert response.status_code == 200
+        assert 'id="copyPersonalZaloPhone"' not in html
+
+        db.session.delete(customer)
+        db.session.commit()

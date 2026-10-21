@@ -1,4 +1,36 @@
-# Hướng dẫn tạo App Mobile CRM cho Sales
+# Cách mở CRM HAY trên điện thoại (không tải APK)
+
+CRM HAY được sử dụng trực tiếp qua trình duyệt. Cả Android và iPhone đều có thể
+thêm lối tắt CRM vào Màn hình chính; thao tác này không tải APK hay cài ứng dụng
+Android riêng. Điện thoại cần có kết nối Internet.
+
+## Android (Chrome)
+
+1. Mở Chrome và truy cập `https://crmhay.cloud`.
+2. Đăng nhập bằng tài khoản CRM được cấp.
+3. Chạm menu ba chấm **⋮** ở góc trên bên phải.
+4. Chọn **Thêm vào Màn hình chính** (một số phiên bản có thể ghi **Tạo lối
+   tắt**).
+5. Chạm **Thêm** để xác nhận. Nếu được hỏi vị trí, chọn Màn hình chính.
+6. Trở về Màn hình chính, chạm biểu tượng CRM HAY để mở CRM.
+
+Đây là lối tắt mở website bảo mật `crmhay.cloud` trong trình duyệt, không phải
+tệp APK hay ứng dụng cài từ Play Store. Không tải APK và không bật quyền cài
+ứng dụng từ nguồn không xác định để sử dụng CRM.
+
+## iPhone (Safari)
+
+1. Mở Safari và truy cập `https://crmhay.cloud`.
+2. Đăng nhập bằng tài khoản CRM được cấp.
+3. Chạm **Chia sẻ**, chọn **Thêm vào Màn hình chính**, rồi chạm **Thêm**.
+4. Mở CRM HAY từ biểu tượng mới trên Màn hình chính.
+
+Đây cũng là lối tắt web, không phải ứng dụng được tải từ App Store.
+
+> Các mục phía dưới là ghi chú kỹ thuật cũ dành cho đội phát triển app Android
+> gốc (APK), không phải quy trình cài đặt hiện hành dành cho nhân viên.
+
+# Ghi chú kỹ thuật cũ: tạo App Mobile CRM cho Sales
 
 ## Tổng quan
 
