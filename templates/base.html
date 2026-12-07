@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>CRM Facebook</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -93,6 +94,59 @@
         padding-left: 0.4rem !important;
         padding-right: 0.4rem !important;
       }
+
+      .notification-button {
+        position: relative;
+        display: inline-grid;
+        width: 2.5rem;
+        height: 2.5rem;
+        place-items: center;
+        border: 1px solid rgba(255,255,255,0.22);
+        border-radius: 0.75rem;
+        background: transparent;
+        color: #fff;
+      }
+
+      .notification-button:hover, .notification-button:focus-visible {
+        background: rgba(255,255,255,0.1);
+        color: #fff;
+      }
+
+      .notification-button.notification-pulse { animation: notification-pulse 0.75s ease-in-out 2; }
+      @keyframes notification-pulse {
+        50% { transform: scale(1.12); background: rgba(249,115,22,0.35); }
+      }
+
+      .notification-badge {
+        position: absolute;
+        top: -0.3rem;
+        right: -0.35rem;
+        min-width: 1.15rem;
+        padding: 0.15rem 0.3rem;
+        border: 2px solid #172033;
+        border-radius: 999px;
+        background: #ef4444;
+        color: #fff;
+        font-size: 0.65rem;
+        line-height: 1;
+        text-align: center;
+      }
+
+      .notification-menu {
+        width: min(360px, calc(100vw - 2rem));
+        max-height: min(70vh, 480px);
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 0.9rem;
+        box-shadow: var(--shadow);
+      }
+
+      .notification-list { max-height: min(58vh, 390px); overflow-y: auto; }
+      .notification-item { white-space: normal; border-bottom: 1px solid #edf1f5; }
+      .notification-item.unread { background: #eff6ff; }
+      .notification-item-title { color: var(--text); font-weight: 700; }
+      .notification-item-message { color: var(--muted); font-size: 0.85rem; }
+      .notification-empty { color: var(--muted); padding: 1.5rem 1rem; text-align: center; }
 
       .nav-link:hover, .nav-link.active {
         background: rgba(255,255,255,0.07);
@@ -450,7 +504,32 @@
                 <li class="nav-item"><a class="nav-link {% if request.path.startswith('/admin/audit-log') %}active{% endif %}" {% if request.path.startswith('/admin/audit-log') %}aria-current="page"{% endif %} href="/admin/audit-log">Nhật ký</a></li>
               {% endif %}
             </ul>
-            {% if user %}<a class="text-white-50 small me-3 text-decoration-none" href="{{ url_for('change_password') }}">{{ user.username }} · Đổi mật khẩu</a><form method="post" action="{{ url_for('logout') }}" class="d-flex"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-light action-btn" type="submit">Đăng xuất</button></form>{% endif %}
+            {% if user %}
+              <div class="d-flex align-items-center gap-3 ms-2">
+                <div class="dropdown">
+                  <button class="notification-button" id="notificationBell" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false" aria-label="Thông báo">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                    <span class="notification-badge d-none" id="notificationBadge"></span>
+                  </button>
+                  <div class="dropdown-menu dropdown-menu-end notification-menu p-0" aria-labelledby="notificationBell">
+                    <div class="d-flex align-items-center justify-content-between p-3 border-bottom">
+                      <strong>Thông báo</strong>
+                      <button class="btn btn-sm btn-link p-0 text-decoration-none" id="markAllNotificationsRead" type="button">Đánh dấu đã đọc</button>
+                    </div>
+                    <div class="notification-list" id="notificationList" aria-live="polite">
+                      <div class="notification-empty">Đang tải thông báo...</div>
+                    </div>
+                  </div>
+                </div>
+                <a class="text-white-50 small text-decoration-none" href="{{ url_for('change_password') }}">{{ user.username }} · Đổi mật khẩu</a>
+                <form method="post" action="{{ url_for('logout') }}" class="d-flex">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                  <button class="btn btn-sm btn-outline-light action-btn" type="submit">Đăng xuất</button>
+                </form>
+              </div>
+            {% endif %}
         </div>
       </div>
     </nav>
@@ -468,5 +547,119 @@
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    {% if user %}
+      <script>
+        (() => {
+          const bell = document.getElementById('notificationBell');
+          const badge = document.getElementById('notificationBadge');
+          const list = document.getElementById('notificationList');
+          const markAll = document.getElementById('markAllNotificationsRead');
+          const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
+          let loading = false;
+          let previousUnreadCount = null;
+
+          function renderNotifications(items) {
+            list.replaceChildren();
+            if (!items.length) {
+              const empty = document.createElement('div');
+              empty.className = 'notification-empty';
+              empty.textContent = 'Chưa có thông báo.';
+              list.append(empty);
+              return;
+            }
+            for (const item of items) {
+              const link = document.createElement('a');
+              link.className = `dropdown-item notification-item p-3${item.is_read ? '' : ' unread'}`;
+              link.href = item.target_url.startsWith('/') && !item.target_url.startsWith('//')
+                ? item.target_url
+                : '/';
+              link.dataset.notificationId = item.id;
+
+              const title = document.createElement('div');
+              title.className = 'notification-item-title';
+              title.textContent = item.title;
+              const message = document.createElement('div');
+              message.className = 'notification-item-message mt-1';
+              message.textContent = item.message;
+              const time = document.createElement('small');
+              time.className = 'text-secondary d-block mt-2';
+              time.textContent = new Intl.DateTimeFormat('vi-VN', {
+                day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'
+              }).format(new Date(item.created_at));
+              link.append(title, message, time);
+              list.append(link);
+            }
+          }
+
+          async function refreshNotifications() {
+            if (loading) return;
+            loading = true;
+            try {
+              const response = await fetch('/notifications', {
+                headers: { Accept: 'application/json' },
+                credentials: 'same-origin'
+              });
+              if (!response.ok) throw new Error(`Tải thông báo thất bại (${response.status}).`);
+              const data = await response.json();
+              const count = Number(data.unread_count) || 0;
+              if (previousUnreadCount !== null && count > previousUnreadCount) {
+                bell.classList.add('notification-pulse');
+                window.setTimeout(() => bell.classList.remove('notification-pulse'), 1600);
+              }
+              previousUnreadCount = count;
+              badge.textContent = count > 99 ? '99+' : String(count);
+              badge.classList.toggle('d-none', count < 1);
+              bell.setAttribute('aria-label', count ? `Thông báo chưa đọc: ${count}` : 'Thông báo');
+              renderNotifications(data.notifications || []);
+            } catch (error) {
+              console.error(error);
+              list.textContent = 'Không thể tải thông báo. Vui lòng thử lại.';
+            } finally {
+              loading = false;
+            }
+          }
+
+          list.addEventListener('click', async (event) => {
+            const link = event.target.closest('a[data-notification-id]');
+            if (!link) return;
+            event.preventDefault();
+            try {
+              const response = await fetch(`/notifications/${link.dataset.notificationId}/read`, {
+                method: 'POST',
+                headers: { 'X-CSRF-Token': csrfToken, Accept: 'application/json' },
+                credentials: 'same-origin'
+              });
+              if (!response.ok) throw new Error(`Cập nhật thông báo thất bại (${response.status}).`);
+              window.location.assign(link.href);
+            } catch (error) {
+              console.error(error);
+              list.textContent = 'Không thể cập nhật thông báo. Vui lòng thử lại.';
+            }
+          });
+
+          markAll.addEventListener('click', async () => {
+            try {
+              const response = await fetch('/notifications/read-all', {
+                method: 'POST',
+                headers: { 'X-CSRF-Token': csrfToken, Accept: 'application/json' },
+                credentials: 'same-origin'
+              });
+              if (!response.ok) throw new Error(`Cập nhật thông báo thất bại (${response.status}).`);
+              badge.classList.add('d-none');
+              list.querySelectorAll('.notification-item.unread').forEach((item) => {
+                item.classList.remove('unread');
+              });
+              await refreshNotifications();
+            } catch (error) {
+              console.error(error);
+              list.textContent = 'Không thể cập nhật thông báo. Vui lòng thử lại.';
+            }
+          });
+
+          refreshNotifications();
+          window.setInterval(refreshNotifications, 15000);
+        })();
+      </script>
+    {% endif %}
   </body>
 </html>

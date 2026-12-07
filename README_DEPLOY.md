@@ -128,6 +128,14 @@ thông tin quản lý riêng trong CRM.
    ứng dụng ở chế độ Live và hoàn tất quyền/duyệt ứng dụng cần thiết để nhận
    tin từ khách hàng thực tế.
 
+### Chuông thông báo trong CRM
+
+Chuông ở thanh điều hướng hiển thị thông báo được lưu trong CRM khi có khách
+hàng mới, hồ sơ khách hàng thay đổi, khách đặt cọc hoặc thanh toán đủ đơn.
+Thông báo được cập nhật tự động mỗi 15 giây và có thể đánh dấu đã đọc. Quản trị
+viên nhận thông báo trong tổ chức; Sales chỉ nhận thông báo về khách hàng được
+giao cho mình.
+
 CRM mặc định dùng Graph API `v27.0`; có thể đổi bằng biến môi trường
 `FACEBOOK_GRAPH_API_VERSION`. Tin gửi đi dùng loại `RESPONSE`: khách phải là
 người khởi tạo hội thoại và phần lớn trường hợp chỉ được trả lời trong cửa sổ

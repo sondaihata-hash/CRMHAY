@@ -212,6 +212,9 @@ class Customer(db.Model):
     points = db.Column(db.Integer, nullable=False, default=0)
     assigned_user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    notifications = db.relationship(
+        'Notification', back_populates='customer', cascade='all, delete-orphan',
+    )
 
 
 class User(db.Model):
@@ -224,6 +227,9 @@ class User(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     last_login_at = db.Column(db.DateTime, nullable=True)
     customers = db.relationship('Customer', backref='assigned_user', lazy=True)
+    notifications = db.relationship(
+        'Notification', back_populates='recipient', cascade='all, delete-orphan',
+    )
 
 
 class Setting(db.Model):
@@ -404,6 +410,107 @@ class OrderPayment(db.Model):
     order = db.relationship('Order', back_populates='payment')
     organization = db.relationship('Organization')
     user = db.relationship('User')
+
+
+class Notification(db.Model):
+    __tablename__ = 'notification'
+
+    id = db.Column(db.Integer, primary_key=True)
+    organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=False, index=True)
+    recipient_user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    customer_id = db.Column(db.Integer, db.ForeignKey('customer.id', ondelete='CASCADE'), nullable=False, index=True)
+    event_type = db.Column(db.String(40), nullable=False)
+    title = db.Column(db.String(150), nullable=False)
+    message = db.Column(db.String(500), nullable=False)
+    target_url = db.Column(db.String(500), nullable=False)
+    is_read = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+    customer = db.relationship('Customer', back_populates='notifications')
+    recipient = db.relationship('User', back_populates='notifications')
+
+
+def add_customer_notification(customer, event_type, title, message, target_url=None):
+    organization_id = customer.organization_id or active_organization_id()
+    if not organization_id or not customer.id:
+        return
+
+    recipients = User.query.filter_by(
+        organization_id=organization_id,
+        is_active=True,
+        role='admin',
+    ).all()
+    if customer.assigned_user_id:
+        assigned_user = User.query.filter_by(
+            id=customer.assigned_user_id,
+            organization_id=organization_id,
+            is_active=True,
+            role='sales',
+        ).first()
+        if assigned_user:
+            recipients.append(assigned_user)
+
+    notification_url = target_url or f'/customers/{customer.id}'
+    for recipient in recipients:
+        db.session.add(Notification(
+            organization_id=organization_id,
+            recipient_user_id=recipient.id,
+            customer_id=customer.id,
+            event_type=event_type,
+            title=title,
+            message=message,
+            target_url=notification_url,
+        ))
+
+
+def customer_profile_snapshot(customer, include_notes=False):
+    fields = (
+        'name', 'first_name', 'last_name', 'facebook_id', 'email',
+        'phone', 'location', 'tags', 'gender', 'locale', 'profile_pic',
+    )
+    if include_notes:
+        fields += ('notes',)
+    return tuple(getattr(customer, field) or '' for field in fields)
+
+
+def notify_customer_profile_update(customer, previous_snapshot, include_notes=False):
+    if previous_snapshot != customer_profile_snapshot(customer, include_notes=include_notes):
+        add_customer_notification(
+            customer,
+            'customer_updated',
+            'Thông tin khách hàng được cập nhật',
+            f'{customer.name} vừa được cập nhật thông tin.',
+        )
+
+
+def add_payment_notification(order, previous_paid_amount, current_paid_amount):
+    previous_paid_amount = previous_paid_amount or 0
+    current_paid_amount = current_paid_amount or 0
+    if current_paid_amount <= previous_paid_amount or current_paid_amount <= 0:
+        return
+
+    received_amount = current_paid_amount - previous_paid_amount
+    is_fully_paid = current_paid_amount >= (order.total_amount or 0)
+    if is_fully_paid:
+        event_type = 'payment_success'
+        title = 'Khách hàng thanh toán thành công'
+        message = (
+            f'{order.customer.name} đã thanh toán đủ đơn {order.code}; '
+            f'ghi nhận thêm {received_amount:,.0f} đ.'
+        )
+    else:
+        event_type = 'deposit_success'
+        title = 'Khách hàng đặt cọc thành công'
+        message = (
+            f'{order.customer.name} đã đặt cọc {received_amount:,.0f} đ '
+            f'cho đơn {order.code}.'
+        )
+    add_customer_notification(
+        order.customer,
+        event_type,
+        title,
+        message,
+        target_url=f'/orders/{order.id}',
+    )
 
 
 class SalesCostMapping(db.Model):
@@ -825,6 +932,57 @@ def get_visible_customer(customer_id):
     return visible_customer_query().filter(Customer.id == customer_id).first_or_404()
 
 
+@app.route('/notifications')
+def notification_feed():
+    user = current_user()
+    organization_id = user.organization_id or active_organization_id()
+    notifications = Notification.query.filter_by(
+        recipient_user_id=user.id,
+        organization_id=organization_id,
+    ).order_by(Notification.created_at.desc(), Notification.id.desc()).limit(20).all()
+    unread_count = Notification.query.filter_by(
+        recipient_user_id=user.id,
+        organization_id=organization_id,
+        is_read=False,
+    ).count()
+    return {
+        'notifications': [{
+            'id': notification.id,
+            'title': notification.title,
+            'message': notification.message,
+            'target_url': notification.target_url,
+            'is_read': notification.is_read,
+            'created_at': notification.created_at.strftime('%Y-%m-%dT%H:%M:%SZ'),
+        } for notification in notifications],
+        'unread_count': unread_count,
+    }
+
+
+@app.route('/notifications/<int:notification_id>/read', methods=['POST'])
+def mark_notification_read(notification_id):
+    user = current_user()
+    notification = Notification.query.filter_by(
+        id=notification_id,
+        recipient_user_id=user.id,
+        organization_id=user.organization_id or active_organization_id(),
+    ).first_or_404()
+    notification.is_read = True
+    db.session.commit()
+    return {'ok': True}
+
+
+@app.route('/notifications/read-all', methods=['POST'])
+def mark_all_notifications_read():
+    user = current_user()
+    Notification.query.filter_by(
+        recipient_user_id=user.id,
+        organization_id=user.organization_id or active_organization_id(),
+        is_read=False,
+    ).update({'is_read': True}, synchronize_session=False)
+    db.session.commit()
+    return {'ok': True}
+
+
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if request.method == 'POST':
@@ -1035,7 +1193,7 @@ def readyz():
         required = {
             'organization', 'user', 'customer', 'order', 'reminder', 'setting',
             'facebook_inbox_page', 'facebook_inbox_conversation',
-            'facebook_inbox_message',
+            'facebook_inbox_message', 'notification',
         }
         if not required.issubset(tables):
             raise RuntimeError('database migrations are incomplete')
@@ -1390,8 +1548,16 @@ def import_facebook_messages(messages, commit=True):
                 tags=payload['tags'],
             )
             db.session.add(customer)
+            db.session.flush()
+            add_customer_notification(
+                customer,
+                'customer_created',
+                'Có khách hàng mới',
+                f'{customer.name} vừa được thêm vào CRM.',
+            )
             imported += 1
         else:
+            previous_profile = customer_profile_snapshot(customer)
             customer.name = payload['name'] or customer.name
             customer.first_name = payload['first_name'] or customer.first_name
             customer.last_name = payload['last_name'] or customer.last_name
@@ -1414,6 +1580,7 @@ def import_facebook_messages(messages, commit=True):
                 (customer.message_count or 0) + payload['message_count']
             )
             customer.tags = payload['tags'] or customer.tags
+            notify_customer_profile_update(customer, previous_profile)
             updated += 1
     if commit:
         db.session.commit()
@@ -1816,6 +1983,7 @@ def upsert_facebook_inbox_conversation(
                 inbox_conversation = id_collision
 
     customer = None
+    customer_created = False
     if participant_id:
         customer = Customer.query.filter_by(
             organization_id=organization_id,
@@ -1837,7 +2005,15 @@ def upsert_facebook_inbox_conversation(
         )
         db.session.add(customer)
         db.session.flush()
+        customer_created = True
+        add_customer_notification(
+            customer,
+            'customer_created',
+            'Có khách hàng mới',
+            f'{customer.name} vừa được thêm vào CRM.',
+        )
     if customer:
+        previous_profile = customer_profile_snapshot(customer)
         if participant_name and (
             not customer.name or customer.name == 'Khách hàng Facebook'
         ):
@@ -1846,6 +2022,8 @@ def upsert_facebook_inbox_conversation(
         customer.conversation_id = conversation_id
         customer.page_name = page_name
         customer.source = 'facebook'
+        if not customer_created:
+            notify_customer_profile_update(customer, previous_profile)
 
     if inbox_conversation is None:
         inbox_conversation = FacebookInboxConversation(
@@ -2539,7 +2717,8 @@ def sync_zalo_customer_message(payload):
             Customer.organization_id == active_organization_id(),
             Customer.name == name, Customer.source.in_(['facebook', 'zalo', 'manual']),
         ).first()
-    if customer is None:
+    customer_created = customer is None
+    if customer_created:
         customer = Customer(
             name=name,
             organization_id=active_organization_id(),
@@ -2551,7 +2730,14 @@ def sync_zalo_customer_message(payload):
         )
         db.session.add(customer)
         db.session.flush()
+        add_customer_notification(
+            customer,
+            'customer_created',
+            'Có khách hàng mới',
+            f'{customer.name} vừa được thêm vào CRM.',
+        )
 
+    previous_profile = customer_profile_snapshot(customer)
     customer.name = customer.name or name
     if phone:
         customer.phone = phone
@@ -2570,6 +2756,8 @@ def sync_zalo_customer_message(payload):
             pass
     if not customer.last_message_date:
         customer.last_message_date = datetime.utcnow()
+    if not customer_created:
+        notify_customer_profile_update(customer, previous_profile)
 
     db.session.add(MessageLog(
         customer_id=customer.id,
@@ -3321,6 +3509,12 @@ def add_customer():
         db.session.add(c)
         db.session.flush()
         record_audit('customer.create', 'Customer', c.id)
+        add_customer_notification(
+            c,
+            'customer_created',
+            'Có khách hàng mới',
+            f'{c.name} vừa được thêm vào CRM.',
+        )
         db.session.commit()
         flash('Đã thêm khách hàng', 'success')
         return redirect(url_for('customers'))
@@ -4469,6 +4663,7 @@ def create_order(customer_id):
         order.items.extend(items)
         db.session.flush()
         snapshot_order_item_costs(order)
+        add_payment_notification(order, 0, paid_amount)
         record_audit('order.create', 'Order', order.id, {'customer_id': customer.id, 'total_amount': total_amount})
         db.session.commit()
         update_customer_points(customer.id)
@@ -4569,6 +4764,7 @@ def edit_order(order_id):
         order.discount_amount = discount_amount
         order.vat_amount = vat_amount
         order.total_amount = max(subtotal - discount_amount + vat_amount, 0)
+        previous_paid_amount = order.paid_amount or 0
         order.paid_amount = paid_amount
         order.status = status
         order.note = note
@@ -4597,6 +4793,7 @@ def edit_order(order_id):
             'total_amount': order.total_amount,
             'status': order.status,
         })
+        add_payment_notification(order, previous_paid_amount, paid_amount)
         db.session.commit()
         update_customer_points(order.customer_id)
         flash(f'Đã cập nhật đơn {order.code}.', 'success')
@@ -4842,10 +5039,16 @@ def payos_webhook():
     if payment.status == 'paid':
         return {'code': '00', 'desc': 'already processed'}
 
+    previous_paid_amount = payment.order.paid_amount or 0
     payment.status = 'paid'
     payment.paid_at = datetime.utcnow()
     payment.provider_payload = json.dumps(payload, ensure_ascii=False)
     payment.order.paid_amount = (payment.order.paid_amount or 0) + payment.amount
+    add_payment_notification(
+        payment.order,
+        previous_paid_amount,
+        payment.order.paid_amount,
+    )
     record_audit(
         'order.payment_received',
         'OrderPayment',
@@ -4911,7 +5114,9 @@ def update_order_payment(order_id):
         record_audit('order.payment_cancelled', 'OrderPayment', order.payment.id, {
             'reason': 'manual_payment_updated',
         })
+    previous_paid_amount = order.paid_amount or 0
     order.paid_amount = paid_amount
+    add_payment_notification(order, previous_paid_amount, paid_amount)
     record_audit('order.payment_update', 'Order', order.id, {'paid_amount': paid_amount})
     db.session.commit()
     flash('Đã cập nhật số tiền khách đã thanh toán.', 'success')
@@ -5304,6 +5509,7 @@ def export_order_pdf(order_id):
 def edit_customer(c_id):
     c = get_visible_customer(c_id)
     if request.method == 'POST':
+        previous_profile = customer_profile_snapshot(c, include_notes=True)
         c.name = request.form.get('name')
         c.facebook_id = request.form.get('facebook_id')
         c.email = request.form.get('email')
@@ -5312,6 +5518,7 @@ def edit_customer(c_id):
         c.location = request.form.get('location')
         c.tags = request.form.get('tags')
         record_audit('customer.update', 'Customer', c.id)
+        notify_customer_profile_update(c, previous_profile, include_notes=True)
         db.session.commit()
         flash('Đã cập nhật khách hàng', 'success')
         return redirect(url_for('customer_detail', c_id=c.id))
@@ -6696,9 +6903,11 @@ def api_update_customer(c_id):
     if not c:
         return {'error': 'Không tìm thấy khách hàng.'}, 404
     data = request.get_json(silent=True) or {}
+    previous_profile = customer_profile_snapshot(c, include_notes=True)
     for field in ('name', 'phone', 'email', 'notes', 'location', 'tags', 'facebook_id'):
         if field in data:
             setattr(c, field, data[field])
+    notify_customer_profile_update(c, previous_profile, include_notes=True)
     db.session.commit()
     return {'customer': serialize_customer(c)}
 
@@ -6712,6 +6921,7 @@ def api_add_customer():
         return {'error': 'Tên là bắt buộc.'}, 400
     user = api_current_user()
     c = Customer(
+        organization_id=user.organization_id or active_organization_id(),
         name=name,
         facebook_id=data.get('facebook_id'),
         email=data.get('email'),
@@ -6722,6 +6932,13 @@ def api_add_customer():
         assigned_user_id=user.id if user.role == 'sales' else None,
     )
     db.session.add(c)
+    db.session.flush()
+    add_customer_notification(
+        c,
+        'customer_created',
+        'Có khách hàng mới',
+        f'{c.name} vừa được thêm vào CRM.',
+    )
     db.session.commit()
     return {'customer': serialize_customer(c)}, 201
 
@@ -6790,6 +7007,7 @@ def api_create_order():
     order.items.extend(items)
     db.session.flush()
     snapshot_order_item_costs(order)
+    add_payment_notification(order, 0, paid_amount)
     db.session.commit()
     update_customer_points(c.id)
     return {'order': serialize_order(order)}, 201

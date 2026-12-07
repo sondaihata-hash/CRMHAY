@@ -2,7 +2,10 @@ import json
 import uuid
 
 import app as app_module
-from app import Customer, Order, OrderItem, OrderPayment, User, app, db, default_organization_id
+from app import (
+    Customer, Notification, Order, OrderItem, OrderPayment, User, app, db,
+    default_organization_id,
+)
 from auth_helpers import csrf_token, login_admin
 
 
@@ -176,6 +179,11 @@ def test_payos_webhook_checks_signature_amount_and_is_idempotent(monkeypatch):
             order = db.session.get(Order, order_id)
             assert payment.status == 'paid'
             assert order.paid_amount == 100000
+            assert Notification.query.filter_by(
+                customer_id=customer_id,
+                recipient_user_id=User.query.filter_by(username='test_admin').one().id,
+                event_type='payment_success',
+            ).count() == 1
     finally:
         _cleanup_order(order_id, customer_id)
 
@@ -284,5 +292,10 @@ def test_manual_payment_update_invalidates_pending_payos_link():
         with app.app_context():
             assert db.session.get(OrderPayment, payment_id).status == 'cancelled'
             assert db.session.get(Order, order_id).paid_amount == 30000
+            assert Notification.query.filter_by(
+                customer_id=customer_id,
+                recipient_user_id=User.query.filter_by(username='test_admin').one().id,
+                event_type='deposit_success',
+            ).count() == 1
     finally:
         _cleanup_order(order_id, customer_id)
