@@ -116,7 +116,7 @@ function Stop-ProjectServer {
         if (
             $processOwner -ine $currentUser -or
             $processDirectory -ine $pythonDirectory -or
-            $process.CommandLine -notmatch '(?i)(waitress|crmhay-(?:waitress-)?bootstrap|crmhay-recovery)'
+            $process.CommandLine -notmatch '(?i)(waitress|serve_crm\.py|crmhay-(?:waitress-)?bootstrap|crmhay-recovery)'
         ) {
             throw "Port $Port is owned by a different application; refusing to stop it."
         }
@@ -135,49 +135,9 @@ function Stop-ProjectServer {
     throw "Port $Port is still in use after stopping the existing server."
 }
 
-function Start-ProjectServer {
-    $bootstrapPath = Join-Path $env:TEMP ('crmhay-waitress-bootstrap-' + [guid]::NewGuid().ToString('N') + '.py')
-    $bootstrap = @'
-import os
-import sys
-os.environ["CRM_ENABLE_LOCAL_FACEBOOK_SCHEDULER"] = "1"
-sys.path.insert(0, os.getcwd())
-from waitress import serve
-from app import app
-serve(app, host="127.0.0.1", port=5000, threads=8)
-'@ -replace 'port=5000', "port=$Port"
-    [System.IO.File]::WriteAllText($bootstrapPath, $bootstrap, [System.Text.Encoding]::ASCII)
-
-    $instancePath = Join-Path $DeployPath 'instance'
-    if (-not (Test-Path -LiteralPath $instancePath)) {
-        New-Item -ItemType Directory -Path $instancePath | Out-Null
-    }
-    $stdoutPath = Join-Path $instancePath 'server.stdout.log'
-    $stderrPath = Join-Path $instancePath 'server.stderr.log'
-    $serverProcess = Start-Process `
-        -FilePath $PythonPath `
-        -ArgumentList ('-u "{0}"' -f $bootstrapPath) `
-        -WorkingDirectory $DeployPath `
-        -WindowStyle Hidden `
-        -RedirectStandardOutput $stdoutPath `
-        -RedirectStandardError $stderrPath `
-        -PassThru
-
-    return [pscustomobject]@{
-        Process = $serverProcess
-        BootstrapPath = $bootstrapPath
-    }
-}
-
 function Wait-ProjectReady {
-    param([System.Diagnostics.Process]$Process)
-
     $lastFailure = 'No response received.'
     for ($attempt = 0; $attempt -lt 30; $attempt++) {
-        if ($Process.HasExited) {
-            $lastFailure = 'Server process exited before readiness was reached.'
-            break
-        }
         try {
             $response = Invoke-WebRequest `
                 -UseBasicParsing `
@@ -195,6 +155,19 @@ function Wait-ProjectReady {
     }
     Write-Warning "CRM readiness check failed: $lastFailure"
     return $false
+}
+
+function Test-CrmWatchdogRunning {
+    $pythonDirectory = Split-Path -Parent $PythonPath
+    $watchdogs = @(
+        Get-CimInstance Win32_Process |
+            Where-Object {
+                $_.ExecutablePath -and
+                (Split-Path -Parent $_.ExecutablePath) -ieq $pythonDirectory -and
+                $_.CommandLine -match '(?i)run_crm_watchdog\.py'
+            }
+    )
+    return $watchdogs.Count -gt 0
 }
 
 $SourcePath = (Resolve-Path -LiteralPath $SourcePath).Path
@@ -229,11 +202,20 @@ $backupPath = Join-Path `
 $backupCreated = $false
 $previousDeployedRevision = $null
 $backupRevision = $null
-$newServer = $null
-$rollbackServer = $null
+$deploymentLockPath = Join-Path $DeployPath 'instance\deployment_in_progress'
+$lockOwned = $false
 $deploymentSucceeded = $false
 
 try {
+    if (-not (Test-CrmWatchdogRunning)) {
+        throw 'CRM watchdog is not running; refusing to deploy without persistent process supervision.'
+    }
+    $instancePath = Join-Path $DeployPath 'instance'
+    if (-not (Test-Path -LiteralPath $instancePath)) {
+        New-Item -ItemType Directory -Path $instancePath | Out-Null
+    }
+    Set-Content -LiteralPath $deploymentLockPath -Value $PID -Encoding ASCII
+    $lockOwned = $true
     $revisionMarker = Join-Path $DeployPath 'instance\deployed_revision'
     if (Test-Path -LiteralPath $revisionMarker) {
         $previousDeployedRevision = (Get-Content -LiteralPath $revisionMarker -Raw).Trim()
@@ -259,9 +241,9 @@ try {
     else {
         Invoke-ProjectCopy -Source $SourcePath -Destination $DeployPath
     }
-    $newServer = Start-ProjectServer
-
-    if (-not (Wait-ProjectReady -Process $newServer.Process)) {
+    Remove-Item -LiteralPath $deploymentLockPath -Force
+    $lockOwned = $false
+    if (-not (Wait-ProjectReady)) {
         throw 'The new CRM process did not pass its readiness check.'
     }
     $deployedRevision = (& git -C $SourcePath rev-parse HEAD).Trim()
@@ -274,11 +256,13 @@ try {
 }
 catch {
     $deploymentError = $_
-    if ($newServer -and -not $newServer.Process.HasExited) {
-        Stop-Process -Id $newServer.Process.Id -Force
-    }
     if ($backupCreated) {
         try {
+            if (-not (Test-Path -LiteralPath $deploymentLockPath)) {
+                Set-Content -LiteralPath $deploymentLockPath -Value $PID -Encoding ASCII
+            }
+            $lockOwned = $true
+            Stop-ProjectServer
             Invoke-ProjectCopy -Source $backupPath -Destination $DeployPath
             & $PythonPath -m pip install -r (Join-Path $backupPath 'requirements.txt')
             if ($LASTEXITCODE -ne 0) {
@@ -293,9 +277,9 @@ catch {
             elseif (Test-Path -LiteralPath $revisionMarker) {
                 Remove-Item -LiteralPath $revisionMarker -Force
             }
-            Stop-ProjectServer
-            $rollbackServer = Start-ProjectServer
-            if (-not (Wait-ProjectReady -Process $rollbackServer.Process)) {
+            Remove-Item -LiteralPath $deploymentLockPath -Force
+            $lockOwned = $false
+            if (-not (Wait-ProjectReady)) {
                 throw 'The previous CRM version was restored but did not pass readiness.'
             }
         }
@@ -307,11 +291,8 @@ catch {
     throw $deploymentError
 }
 finally {
-    if ($newServer -and (Test-Path -LiteralPath $newServer.BootstrapPath)) {
-        Remove-Item -LiteralPath $newServer.BootstrapPath -Force
-    }
-    if ($rollbackServer -and (Test-Path -LiteralPath $rollbackServer.BootstrapPath)) {
-        Remove-Item -LiteralPath $rollbackServer.BootstrapPath -Force
+    if ($lockOwned -and (Test-Path -LiteralPath $deploymentLockPath)) {
+        Remove-Item -LiteralPath $deploymentLockPath -Force
     }
     if ($deploymentSucceeded -and (Test-Path -LiteralPath $backupPath)) {
         Remove-Item -LiteralPath $backupPath -Recurse -Force

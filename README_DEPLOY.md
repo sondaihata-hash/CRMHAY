@@ -12,14 +12,18 @@ các biến môi trường production `DATABASE_URL` (PostgreSQL) và `CRM_SECRE
 Không đưa các giá trị bí mật vào workflow hoặc Git.
 
 Runner cần có các nhãn `self-hosted`, `Windows`, `X64` và `crmhay-production`.
-Trên máy Windows, đặt runner tại `%USERPROFILE%\actions-runner` và thêm
-`run.cmd` vào Startup của tài khoản production để runner kế thừa cấu hình môi
-trường của tài khoản đó. Runner chỉ chạy khi tài khoản đã đăng nhập; máy phải
-bật và có kết nối mạng. Script `scripts/deploy_windows.ps1` cài dependencies,
-giữ nguyên thư mục `instance`, sao lưu phiên bản ứng dụng hiện tại, khởi động
-Waitress và chỉ xóa bản sao lưu sau khi `/readyz` trả HTTP 200; nếu triển khai
-lỗi, script khôi phục phiên bản trước. Cần đăng ký và khởi động runner một lần
-trước khi workflow có thể triển khai.
+Trên máy Windows, đặt runner tại `%USERPROFILE%\actions-runner` và cấu hình
+shortcut trong Startup của tài khoản production để chạy `run.cmd` cùng
+`scripts/run_crm_watchdog.py`; runner và watchdog sẽ kế thừa cấu hình môi
+trường của tài khoản đó.
+Watchdog tự chạy Waitress lại nếu ứng dụng dừng; tiến trình CRM do watchdog
+quản lý nên tiếp tục chạy sau khi job GitHub Actions kết thúc. Runner/watchdog
+chỉ chạy khi tài khoản đã đăng nhập; máy phải bật và có kết nối mạng.
+`scripts/deploy_windows.ps1` cài dependencies, giữ nguyên thư mục `instance`,
+sao lưu phiên bản đã triển khai, khóa watchdog trong lúc cập nhật và chỉ xóa
+bản sao lưu sau khi `/readyz` trả HTTP 200; nếu triển khai lỗi, script khôi
+phục phiên bản trước. Cần đăng ký runner và cấu hình Startup một lần trước khi
+workflow có thể triển khai.
 
 ## Bước 1: Deploy lên Render
 
