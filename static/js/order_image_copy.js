@@ -21,9 +21,10 @@
       onclone: (clonedDocument) => {
         const captureStyles = clonedDocument.createElement('style');
         captureStyles.textContent = [
-          'body { background: #fff !important; background-image: none !important; }',
-          'body::before { content: none !important; display: none !important; }',
-          '#order-document-image { background: #fff !important; background-image: none !important; box-shadow: none !important; }',
+          'html, body { background: #fff !important; background-image: none !important; }',
+          'body::before, body::after { content: none !important; display: none !important; background: none !important; }',
+          '#order-document-image, #order-document-image * { background-image: none !important; box-shadow: none !important; }',
+          '#order-document-image { background: #fff !important; }',
         ].join('\n');
         clonedDocument.head.appendChild(captureStyles);
       },
