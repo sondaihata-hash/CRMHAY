@@ -52,6 +52,49 @@ function Invoke-ProjectCopy {
     }
 }
 
+function New-ProjectBackup {
+    param([string]$Destination)
+
+    $revisionMarker = Join-Path $DeployPath 'instance\deployed_revision'
+    $revision = $null
+    if (Test-Path -LiteralPath $revisionMarker) {
+        $revision = (Get-Content -LiteralPath $revisionMarker -Raw).Trim()
+        if ($revision -notmatch '^[0-9a-f]{40}$') {
+            throw 'The previously deployed revision marker is invalid.'
+        }
+    }
+    else {
+        $revision = (& git -C $DeployPath rev-parse --verify 'HEAD^' 2>$null)
+        if ($LASTEXITCODE -ne 0) {
+            $revision = $null
+        }
+        else {
+            $revision = $revision.Trim()
+        }
+    }
+
+    if ($revision) {
+        New-Item -ItemType Directory -Path $Destination | Out-Null
+        $archivePath = Join-Path $env:TEMP ('crmhay-backup-' + [guid]::NewGuid().ToString('N') + '.zip')
+        try {
+            & git -C $DeployPath archive --format=zip "--output=$archivePath" $revision
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Could not archive the previously deployed revision.'
+            }
+            Expand-Archive -LiteralPath $archivePath -DestinationPath $Destination
+        }
+        finally {
+            if (Test-Path -LiteralPath $archivePath) {
+                Remove-Item -LiteralPath $archivePath -Force
+            }
+        }
+        return $revision
+    }
+
+    Invoke-ProjectCopy -Source $DeployPath -Destination $Destination
+    return $null
+}
+
 function Stop-ProjectServer {
     $listenerIds = @(
         Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
@@ -96,7 +139,9 @@ function Start-ProjectServer {
     $bootstrapPath = Join-Path $env:TEMP ('crmhay-bootstrap-' + [guid]::NewGuid().ToString('N') + '.py')
     $bootstrap = @'
 import os
+import sys
 os.environ["CRM_ENABLE_LOCAL_FACEBOOK_SCHEDULER"] = "1"
+sys.path.insert(0, os.getcwd())
 from waitress import serve
 from app import app
 serve(app, host="127.0.0.1", port=5000, threads=8)
@@ -130,7 +175,7 @@ function Wait-ProjectReady {
     $lastFailure = 'No response received.'
     for ($attempt = 0; $attempt -lt 30; $attempt++) {
         if ($Process.HasExited) {
-            $lastFailure = "Server process exited with code $($Process.ExitCode)."
+            $lastFailure = 'Server process exited before readiness was reached.'
             break
         }
         try {
@@ -182,12 +227,18 @@ $backupPath = Join-Path `
     (Split-Path -Parent $DeployPath) `
     ('.crmhay-deploy-backup-' + [guid]::NewGuid().ToString('N'))
 $backupCreated = $false
+$previousDeployedRevision = $null
+$backupRevision = $null
 $newServer = $null
 $rollbackServer = $null
 $deploymentSucceeded = $false
 
 try {
-    Invoke-ProjectCopy -Source $DeployPath -Destination $backupPath
+    $revisionMarker = Join-Path $DeployPath 'instance\deployed_revision'
+    if (Test-Path -LiteralPath $revisionMarker) {
+        $previousDeployedRevision = (Get-Content -LiteralPath $revisionMarker -Raw).Trim()
+    }
+    $backupRevision = New-ProjectBackup -Destination $backupPath
     $backupCreated = $true
     Stop-ProjectServer
     & $PythonPath -m pip install -r (Join-Path $SourcePath 'requirements.txt')
@@ -200,6 +251,11 @@ try {
     if (-not (Wait-ProjectReady -Process $newServer.Process)) {
         throw 'The new CRM process did not pass its readiness check.'
     }
+    $deployedRevision = (& git -C $SourcePath rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or $deployedRevision -notmatch '^[0-9a-f]{40}$') {
+        throw 'Could not identify the deployed Git revision.'
+    }
+    Set-Content -LiteralPath $revisionMarker -Value $deployedRevision -Encoding ASCII
     $deploymentSucceeded = $true
     Write-Output 'CRM deployment completed and readiness check passed.'
 }
@@ -215,10 +271,16 @@ catch {
             if ($LASTEXITCODE -ne 0) {
                 throw "Restoring previous dependencies failed with exit code $LASTEXITCODE."
             }
+            if ($previousDeployedRevision) {
+                Set-Content -LiteralPath $revisionMarker -Value $previousDeployedRevision -Encoding ASCII
+            }
+            elseif (Test-Path -LiteralPath $revisionMarker) {
+                Remove-Item -LiteralPath $revisionMarker -Force
+            }
             Stop-ProjectServer
             $rollbackServer = Start-ProjectServer
             if (-not (Wait-ProjectReady -Process $rollbackServer.Process)) {
-                Write-Warning 'The previous CRM version was restored but did not pass readiness.'
+                throw 'The previous CRM version was restored but did not pass readiness.'
             }
         }
         catch {
