@@ -825,6 +825,198 @@ def test_facebook_sync_stops_at_saved_message_cursor_and_advances_checkpoint():
             db.session.commit()
 
 
+def test_facebook_sync_saves_last_conversation_after_initial_scan():
+    import unittest.mock as mock
+    from app import (
+        db, default_organization_id, fetch_managed_facebook_messages,
+        save_facebook_page_sync_states, FacebookPageSyncState,
+    )
+
+    page_id = f'PAGE_BOUNDARY_{uuid.uuid4().hex}'
+    first_conversation_id = f'CONV_FIRST_{uuid.uuid4().hex}'
+    last_conversation_id = f'CONV_LAST_{uuid.uuid4().hex}'
+    with app.app_context():
+        organization_id = default_organization_id()
+
+    def conversation(conversation_id):
+        return {
+            'id': conversation_id,
+            'participants': {'data': [{'id': page_id, 'name': 'My Page'}]},
+            'messages': {'data': []},
+        }
+
+    calls = []
+
+    def fake_fetch(endpoint, token, extra_params=None):
+        calls.append(endpoint)
+        if endpoint == f'{page_id}/conversations':
+            return {
+                'data': [conversation(first_conversation_id)],
+                'paging': {'next': 'initial-boundary-next-page'},
+            }
+        if endpoint == 'initial-boundary-next-page':
+            return {'data': [conversation(last_conversation_id)], 'paging': {}}
+        raise AssertionError(f'Unexpected Facebook API request: {endpoint}')
+
+    page_updates = []
+    with mock.patch('app.fetch_all_facebook_pages', return_value=[{
+        'id': page_id, 'name': 'Boundary Page', 'access_token': 'tok',
+    }]), \
+         mock.patch('app.resolve_page_access_tokens', side_effect=lambda token, pages: pages), \
+         mock.patch('app.fetch_facebook_json', side_effect=fake_fetch), \
+         mock.patch('app.API_RATE_DELAY', 0), \
+         mock.patch.dict('os.environ', {'FACEBOOK_PAGE_ACCESS_TOKEN': 'tok'}, clear=False):
+        results = fetch_managed_facebook_messages(
+            max_pages=1,
+            max_conversations_per_page=10,
+            organization_id=organization_id,
+            page_checkpoint_updates=page_updates,
+        )
+
+    assert results == []
+    assert calls == [f'{page_id}/conversations', 'initial-boundary-next-page']
+    assert page_updates == [{
+        'page_id': page_id,
+        'latest_conversation_id': first_conversation_id,
+    }]
+
+    try:
+        with app.app_context():
+            save_facebook_page_sync_states(page_updates, organization_id)
+            state = FacebookPageSyncState.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+            ).one()
+            assert state.latest_conversation_id == first_conversation_id
+    finally:
+        with app.app_context():
+            FacebookPageSyncState.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+            ).delete()
+            db.session.commit()
+
+
+def test_facebook_sync_scans_only_through_saved_conversation_boundary():
+    import unittest.mock as mock
+    from app import (
+        db, default_organization_id, fetch_managed_facebook_messages,
+        FacebookPageSyncState, FacebookSyncCursor,
+    )
+
+    page_id = f'PAGE_INCREMENTAL_{uuid.uuid4().hex}'
+    boundary_id = f'CONV_BOUNDARY_{uuid.uuid4().hex}'
+    older_id = f'CONV_OLDER_{uuid.uuid4().hex}'
+    new_conversation_id = f'CONV_NEW_{uuid.uuid4().hex}'
+    with app.app_context():
+        organization_id = default_organization_id()
+        db.session.add(FacebookPageSyncState(
+            organization_id=organization_id,
+            page_id=page_id,
+            latest_conversation_id=boundary_id,
+        ))
+        db.session.add(FacebookSyncCursor(
+            organization_id=organization_id,
+            page_id=page_id,
+            conversation_id=boundary_id,
+            last_message_id='MESSAGE_BOUNDARY_OLD',
+            last_message_at=datetime(2026, 8, 2, 10, 0, 0),
+        ))
+        db.session.commit()
+
+    def conversation(conversation_id, customer_id, messages):
+        return {
+            'id': conversation_id,
+            'participants': {'data': [
+                {'id': page_id, 'name': 'My Page'},
+                {'id': customer_id, 'name': customer_id},
+            ]},
+            'messages': {'data': messages},
+        }
+
+    new_conversation = conversation(new_conversation_id, 'CUSTOMER_NEW', [{
+        'id': 'MESSAGE_NEW',
+        'from': {'id': 'CUSTOMER_NEW', 'name': 'Customer New'},
+        'message': 'Tin mới',
+        'created_time': '2026-08-03T10:00:00+0000',
+    }])
+    boundary_conversation = conversation(boundary_id, 'CUSTOMER_BOUNDARY', [
+        {
+            'id': 'MESSAGE_BOUNDARY_NEW',
+            'from': {'id': 'CUSTOMER_BOUNDARY', 'name': 'Customer Boundary'},
+            'message': 'Tin mới ở hội thoại mốc',
+            'created_time': '2026-08-03T09:00:00+0000',
+        },
+        {
+            'id': 'MESSAGE_BOUNDARY_OLD',
+            'from': {'id': 'CUSTOMER_BOUNDARY', 'name': 'Customer Boundary'},
+            'message': 'Tin đã lưu',
+            'created_time': '2026-08-02T10:00:00+0000',
+        },
+    ])
+    older_conversation = conversation(older_id, 'CUSTOMER_OLDER', [{
+        'id': 'MESSAGE_OLDER',
+        'from': {'id': 'CUSTOMER_OLDER', 'name': 'Customer Older'},
+        'message': 'Tin cũ hơn mốc',
+        'created_time': '2026-08-01T10:00:00+0000',
+    }])
+    calls = []
+
+    def fake_fetch(endpoint, token, extra_params=None):
+        calls.append(endpoint)
+        if endpoint == f'{page_id}/conversations':
+            return {
+                'data': [new_conversation, boundary_conversation, older_conversation],
+                'paging': {'next': 'must-not-fetch-older-conversations'},
+            }
+        raise AssertionError(f'Unexpected Facebook API request: {endpoint}')
+
+    try:
+        page_updates = []
+        with mock.patch('app.fetch_all_facebook_pages', return_value=[{
+            'id': page_id, 'name': 'Incremental Page', 'access_token': 'tok',
+        }]), \
+             mock.patch('app.resolve_page_access_tokens', side_effect=lambda token, pages: pages), \
+             mock.patch('app.fetch_facebook_json', side_effect=fake_fetch), \
+             mock.patch('app.API_RATE_DELAY', 0), \
+             mock.patch.dict('os.environ', {'FACEBOOK_PAGE_ACCESS_TOKEN': 'tok'}, clear=False):
+            results = fetch_managed_facebook_messages(
+                max_pages=1,
+                max_conversations_per_page=10,
+                organization_id=organization_id,
+                page_checkpoint_updates=page_updates,
+            )
+
+        assert {item['facebook_id'] for item in results} == {
+            'CUSTOMER_NEW', 'CUSTOMER_BOUNDARY',
+        }
+        assert calls == [f'{page_id}/conversations']
+        assert page_updates == [{
+            'page_id': page_id,
+            'latest_conversation_id': new_conversation_id,
+        }]
+
+        with app.app_context():
+            from app import save_facebook_page_sync_states
+            save_facebook_page_sync_states(page_updates, organization_id)
+            state = FacebookPageSyncState.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+            ).one()
+            assert state.latest_conversation_id == new_conversation_id
+    finally:
+        with app.app_context():
+            FacebookPageSyncState.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+            ).delete()
+            FacebookSyncCursor.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+            ).delete()
+            db.session.commit()
+
+
 def test_facebook_sync_skips_page_with_persistent_server_error():
     from urllib.error import HTTPError
     import unittest.mock as mock

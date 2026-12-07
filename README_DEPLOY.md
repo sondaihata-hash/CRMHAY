@@ -96,6 +96,10 @@ trong Environment. CRM lấy 25 cuộc hội thoại mỗi lượt gọi API đ�
 liệu lớn; các tin nhắn trong từng hội thoại vẫn được phân trang đầy đủ. Nếu cần
 giới hạn một lần chạy vì quota Facebook, đặt `FACEBOOK_SYNC_API_CALL_LIMIT`
 (từ 1 đến 10.000; mặc định 10.000).
+Lần đầu CRM quét toàn bộ lịch sử trong giới hạn cấu hình và lưu hội thoại mới
+nhất làm mốc cho từng Page. Các lần sau quét hội thoại mới/được cập nhật cho tới
+mốc lần trước, rồi dừng; nếu Facebook không còn trả về mốc đó, CRM quét lại để
+thiết lập mốc mới.
 
 ### Hộp thư Facebook Messenger
 
