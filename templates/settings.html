@@ -8,6 +8,36 @@
   </div>
 
   <section class="panel p-3 p-md-4 mb-4">
+    <div>
+      <p class="kpi-label mb-2">Đơn hàng</p>
+      <h2 class="section-title">Thông tin công ty trên đơn hàng</h2>
+      <p class="text-secondary mt-2">Thông tin này hiển thị trên mẫu đơn, bản in và PDF của tổ chức.</p>
+    </div>
+    <form class="row g-3 mt-1" action="{{ url_for('save_order_company_settings') }}" method="post">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <div class="col-md-6">
+        <label class="form-label fw-semibold" for="order-company-name">Tên công ty</label>
+        <input id="order-company-name" class="form-control" name="company_name" maxlength="150" value="{{ order_company_profile.company_name }}" required>
+      </div>
+      <div class="col-md-6">
+        <label class="form-label fw-semibold" for="order-company-address">Địa chỉ</label>
+        <input id="order-company-address" class="form-control" name="company_address" maxlength="200" value="{{ order_company_profile.company_address }}" required>
+      </div>
+      <div class="col-md-6">
+        <label class="form-label fw-semibold" for="order-company-bank-account">Số tài khoản / ngân hàng</label>
+        <input id="order-company-bank-account" class="form-control" name="company_bank_account" maxlength="120" value="{{ order_company_profile.company_bank_account }}">
+      </div>
+      <div class="col-md-4">
+        <label class="form-label fw-semibold" for="order-company-phone">Điện thoại công ty</label>
+        <input id="order-company-phone" class="form-control" name="company_phone" maxlength="50" value="{{ order_company_profile.company_phone }}">
+      </div>
+      <div class="col-md-2 d-grid align-self-end">
+        <button class="btn primary-btn">Lưu thông tin</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel p-3 p-md-4 mb-4">
     <div class="d-flex justify-content-between align-items-start gap-3 flex-wrap">
       <div>
         <p class="kpi-label mb-2">Doanh thu và hoa hồng</p>

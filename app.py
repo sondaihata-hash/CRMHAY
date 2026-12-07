@@ -1456,6 +1456,28 @@ def get_organization_setting_value(key, organization_id, default=None):
     return setting.value if setting and setting.value else default
 
 
+ORDER_COMPANY_SETTING_KEYS = {
+    'company_name': 'ORDER_COMPANY_NAME',
+    'company_address': 'ORDER_COMPANY_ADDRESS',
+    'company_bank_account': 'ORDER_COMPANY_BANK_ACCOUNT',
+    'company_phone': 'ORDER_COMPANY_PHONE',
+}
+
+
+def get_order_company_profile(organization_id):
+    from order_pdf import DEFAULT_ORDER_COMPANY_PROFILE
+
+    profile = DEFAULT_ORDER_COMPANY_PROFILE.copy()
+    for field, key in ORDER_COMPANY_SETTING_KEYS.items():
+        setting = Setting.query.filter_by(
+            organization_id=organization_id,
+            key=key,
+        ).first()
+        if setting and setting.value is not None:
+            profile[field] = setting.value
+    return profile
+
+
 def get_facebook_token():
     return (
         get_setting_value('FACEBOOK_PAGE_ACCESS_TOKEN')
@@ -4696,6 +4718,7 @@ def create_order(customer_id):
         now=datetime.utcnow,
         source_order=None,
         order_items=[None],
+        order_company_profile=get_order_company_profile(active_organization_id()),
     )
 
 
@@ -4712,6 +4735,7 @@ def recreate_order(order_id):
         now=datetime.utcnow,
         source_order=source_order,
         order_items=source_order.items or [None],
+        order_company_profile=get_order_company_profile(active_organization_id()),
     )
 
 
@@ -5252,6 +5276,7 @@ def order_document(order_id):
     return render_template(
         'order_document.html',
         order=order,
+        order_company_profile=get_order_company_profile(active_organization_id()),
         commission_summary=order_commission_summary(order),
         commission_estimate=calculate_order_commission_amount(order),
         is_commission_admin=current_user().role == 'admin',
@@ -5523,7 +5548,15 @@ def export_order_pdf(order_id):
     if not order:
         return 'Không tìm thấy đơn hàng.', 404
     from order_pdf import build_order_pdf
-    return send_file(build_order_pdf(order), mimetype='application/pdf', as_attachment=True, download_name=f'don-dat-hang-{order.code}.pdf')
+    return send_file(
+        build_order_pdf(
+            order,
+            get_order_company_profile(active_organization_id()),
+        ),
+        mimetype='application/pdf',
+        as_attachment=True,
+        download_name=f'don-dat-hang-{order.code}.pdf',
+    )
 
 
 @app.route('/customers/<int:c_id>/edit', methods=['GET', 'POST'])
@@ -5671,7 +5704,59 @@ def settings():
         commission_mappings=mappings,
         commission_sales_users=sales_users,
         facebook_secret_setting_ids=facebook_secret_setting_ids,
+        order_company_profile=get_order_company_profile(organization_id),
     )
+
+
+@app.route('/settings/order-company', methods=['POST'])
+@admin_required
+def save_order_company_settings():
+    organization_id = active_organization_id()
+    profile_values = {
+        'company_name': (request.form.get('company_name') or '').strip(),
+        'company_address': (request.form.get('company_address') or '').strip(),
+        'company_bank_account': (request.form.get('company_bank_account') or '').strip(),
+        'company_phone': (request.form.get('company_phone') or '').strip(),
+    }
+    if not profile_values['company_name'] or not profile_values['company_address']:
+        flash('Tên công ty và địa chỉ là bắt buộc.', 'danger')
+        return redirect(url_for('settings'))
+
+    maximum_lengths = {
+        'company_name': 150,
+        'company_address': 200,
+        'company_bank_account': 120,
+        'company_phone': 50,
+    }
+    if any(
+        len(value) > maximum_lengths[field]
+        for field, value in profile_values.items()
+    ):
+        flash('Một hoặc nhiều thông tin công ty vượt quá độ dài cho phép.', 'danger')
+        return redirect(url_for('settings'))
+
+    for field, key in ORDER_COMPANY_SETTING_KEYS.items():
+        setting = Setting.query.filter_by(
+            organization_id=organization_id,
+            key=key,
+        ).first()
+        if setting:
+            setting.value = profile_values[field]
+        else:
+            db.session.add(Setting(
+                organization_id=organization_id,
+                key=key,
+                value=profile_values[field],
+                description=f'Thông tin công ty trên đơn hàng: {field}',
+            ))
+    record_audit(
+        'order.company_profile_update',
+        'Setting',
+        details={'organization_id': organization_id},
+    )
+    db.session.commit()
+    flash('Đã lưu thông tin công ty trên đơn hàng.', 'success')
+    return redirect(url_for('settings'))
 
 
 @app.route('/messages/settings')

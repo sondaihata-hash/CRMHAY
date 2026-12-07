@@ -25,7 +25,12 @@
     <p class="text-secondary">Đã gửi sản xuất {{ order.production_sent_at.strftime('%d/%m/%Y %H:%M') }}.</p>
   {% endif %}
   <div class="panel p-4" style="max-width:850px;margin:auto;border:1px solid #555;color:#111">
-    <small>CÔNG TY CỔ PHẦN SƠN IHATA VIỆT NAM<br>Địa chỉ: 4 Phan Huy Ích, Phường 15, Gò Vấp, TP. Hồ Chí Minh</small>
+    <small>
+      <b>{{ order_company_profile.company_name }}</b><br>
+      Địa chỉ: {{ order_company_profile.company_address }}
+      {% if order_company_profile.company_bank_account %}<br>Số tài khoản: {{ order_company_profile.company_bank_account }}{% endif %}
+      {% if order_company_profile.company_phone %}<br>Điện thoại: {{ order_company_profile.company_phone }}{% endif %}
+    </small>
     <h4 class="text-center mt-3">ĐƠN ĐẶT HÀNG</h4>
     <div class="row">
       <div class="col-7">

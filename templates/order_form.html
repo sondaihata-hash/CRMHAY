@@ -20,7 +20,12 @@
 <div class="section-header"><div><p class="kpi-label mb-2">{% if source_order %}Tạo lại đơn {{ source_order.code }}{% else %}Đơn đặt hàng mới{% endif %}</p><h1 class="page-title">{% if source_order %}Tạo đơn mới cho{% else %}Tạo đơn cho{% endif %} {{ customer.name }}</h1></div><a class="btn secondary-btn" href="{% if source_order %}{{ url_for('order_document', order_id=source_order.id) }}{% else %}{{ url_for('customer_detail', c_id=customer.id) }}{% endif %}">Quay lại</a></div>
 <form method="post" action="{{ url_for('create_order', customer_id=customer.id) }}" class="order-sheet">
 <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-  <div class="order-heading"><p><b>CÔNG TY CỔ PHẦN SƠN IHATA VIỆT NAM</b></p><p>- 34/15 Ấp Trung Đông 2, Trung Mỹ Tây, TP. Hồ Chí Minh, Việt Nam.</p><p>- Số tài khoản: ....................................................</p><p>Tel: .................................................................</p></div>
+  <div class="order-heading">
+    <p><b>{{ order_company_profile.company_name }}</b></p>
+    <p>- {{ order_company_profile.company_address }}</p>
+    <p>- Số tài khoản: {{ order_company_profile.company_bank_account or '....................................................' }}</p>
+    <p>Tel: {{ order_company_profile.company_phone or '.................................................................' }}</p>
+  </div>
   <div class="order-title">ĐƠN ĐẶT HÀNG</div>
   <div class="order-meta">
     <div><label>Tên khách hàng:</label><input name="customer_name_display" value="{{ customer.name }}" readonly></div>

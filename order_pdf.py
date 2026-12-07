@@ -6,7 +6,18 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
 
-def build_order_pdf(order):
+DEFAULT_ORDER_COMPANY_PROFILE = {
+    'company_name': 'CÔNG TY CỔ PHẦN SƠN IHATA VIỆT NAM',
+    'company_address': '4 Phan Huy Ích, Phường 15, Gò Vấp, TP. Hồ Chí Minh',
+    'company_bank_account': '',
+    'company_phone': '',
+}
+
+
+def build_order_pdf(order, company_profile=None):
+    profile = DEFAULT_ORDER_COMPANY_PROFILE.copy()
+    if company_profile:
+        profile.update(company_profile)
     stream = io.BytesIO()
     pdf = canvas.Canvas(stream, pagesize=A4)
     font = 'Helvetica'
@@ -19,16 +30,25 @@ def build_order_pdf(order):
     pdf.setStrokeColorRGB(.25, .25, .25)
     pdf.rect(10*mm, 10*mm, width-20*mm, height-20*mm)
     pdf.setFont(font, 8)
-    pdf.drawString(14*mm, height-16*mm, 'CÔNG TY CỔ PHẦN SƠN IHATA VIỆT NAM')
-    pdf.drawString(14*mm, height-21*mm, 'Địa chỉ: 4 Phan Huy Ích, Phường 15, Gò Vấp, TP. Hồ Chí Minh')
-    pdf.setFont(font, 14); pdf.drawCentredString(width/2, height-34*mm, 'ĐƠN ĐẶT HÀNG')
+    company_lines = [
+        profile['company_name'],
+        f"Địa chỉ: {profile['company_address']}",
+    ]
+    if profile['company_bank_account']:
+        company_lines.append(f"Số tài khoản: {profile['company_bank_account']}")
+    if profile['company_phone']:
+        company_lines.append(f"Tel: {profile['company_phone']}")
+    extra_header_lines = max(0, len(company_lines) - 2)
+    for index, line in enumerate(company_lines):
+        pdf.drawString(14*mm, height-(16+5*index)*mm, line)
+    pdf.setFont(font, 14); pdf.drawCentredString(width/2, height-(34+5*extra_header_lines)*mm, 'ĐƠN ĐẶT HÀNG')
     pdf.setFont(font, 9)
-    pdf.drawString(14*mm, height-44*mm, f'Tên khách hàng: {order.customer.name}')
-    pdf.drawString(14*mm, height-50*mm, f'Địa chỉ: {order.delivery_address or "-"}')
-    pdf.drawString(14*mm, height-56*mm, f'Điện thoại: {order.customer.phone or "-"}')
-    pdf.drawString(120*mm, height-44*mm, f'Ngày: {order.created_at:%d/%m/%Y}')
-    pdf.drawString(120*mm, height-50*mm, f'Số: {order.code}')
-    y = height-65*mm
+    pdf.drawString(14*mm, height-(44+5*extra_header_lines)*mm, f'Tên khách hàng: {order.customer.name}')
+    pdf.drawString(14*mm, height-(50+5*extra_header_lines)*mm, f'Địa chỉ: {order.delivery_address or "-"}')
+    pdf.drawString(14*mm, height-(56+5*extra_header_lines)*mm, f'Điện thoại: {order.customer.phone or "-"}')
+    pdf.drawString(120*mm, height-(44+5*extra_header_lines)*mm, f'Ngày: {order.created_at:%d/%m/%Y}')
+    pdf.drawString(120*mm, height-(50+5*extra_header_lines)*mm, f'Số: {order.code}')
+    y = height-(65+5*extra_header_lines)*mm
     columns = [14, 25, 95, 115, 130, 160, 196]
     headers = ['STT', 'Tên hàng', 'ĐVT', 'SL', 'Đơn giá', 'Thành tiền']
     pdf.line(14*mm, y, 196*mm, y)
