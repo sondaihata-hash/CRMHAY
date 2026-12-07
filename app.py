@@ -744,6 +744,37 @@ def ensure_sync_job_columns():
     db.session.commit()
 
 
+def ensure_facebook_page_sync_state_columns(engine=None):
+    engine = engine or db.engine
+    inspector = inspect(engine)
+    if 'facebook_page_sync_state' not in inspector.get_table_names():
+        return
+
+    columns = {
+        column['name']
+        for column in inspector.get_columns('facebook_page_sync_state')
+    }
+    legacy_column = 'last_conversation_id'
+    current_column = 'latest_conversation_id'
+    with engine.begin() as connection:
+        if legacy_column in columns and current_column not in columns:
+            connection.execute(text(
+                'ALTER TABLE facebook_page_sync_state '
+                'RENAME COLUMN last_conversation_id TO latest_conversation_id'
+            ))
+        elif legacy_column in columns and current_column in columns:
+            connection.execute(text(
+                'UPDATE facebook_page_sync_state '
+                'SET latest_conversation_id = COALESCE('
+                'latest_conversation_id, last_conversation_id)'
+            ))
+        elif current_column not in columns:
+            connection.execute(text(
+                'ALTER TABLE facebook_page_sync_state '
+                'ADD COLUMN latest_conversation_id VARCHAR(200)'
+            ))
+
+
 def current_user():
     try:
         user_id = session.get('user_id')
@@ -2383,6 +2414,7 @@ def recover_interrupted_facebook_syncs():
     for job in interrupted_jobs:
         job.status = 'error'
         job.message = 'Tác vụ bị gián đoạn khi máy chủ khởi động lại. Vui lòng chạy lại đồng bộ Facebook.'
+        job.progress_message = job.message[:300]
         job.finished_at = finished_at
     db.session.commit()
     logger.warning('Marked %d interrupted Facebook sync job(s) as failed.', len(interrupted_jobs))
@@ -2391,6 +2423,7 @@ def recover_interrupted_facebook_syncs():
 def init_db():
     with app.app_context():
         db.create_all()
+        ensure_facebook_page_sync_state_columns()
         ensure_organization_columns()
         ensure_user_columns()
         ensure_customer_columns()
@@ -6295,7 +6328,7 @@ def _run_facebook_sync(job_id=None):
                 if job:
                     job.status = 'error'
                     job.message = f'Đồng bộ thất bại: {exc}'
-                    job.progress_message = job.message
+                    job.progress_message = job.message[:300]
                     job.finished_at = datetime.utcnow()
                     db.session.commit()
 

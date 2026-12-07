@@ -1017,6 +1017,105 @@ def test_facebook_sync_scans_only_through_saved_conversation_boundary():
             db.session.commit()
 
 
+def test_facebook_page_sync_state_migrates_legacy_conversation_column():
+    from sqlalchemy import create_engine, inspect, text
+    from app import ensure_facebook_page_sync_state_columns
+
+    engine = create_engine('sqlite:///:memory:')
+    try:
+        with engine.begin() as connection:
+            connection.execute(text(
+                'CREATE TABLE facebook_page_sync_state ('
+                'id INTEGER PRIMARY KEY, last_conversation_id VARCHAR(200))'
+            ))
+            connection.execute(text(
+                "INSERT INTO facebook_page_sync_state "
+                "(id, last_conversation_id) VALUES (1, 'CONV_PREVIOUS')"
+            ))
+
+        ensure_facebook_page_sync_state_columns(engine)
+
+        columns = {
+            column['name']
+            for column in inspect(engine).get_columns('facebook_page_sync_state')
+        }
+        with engine.connect() as connection:
+            saved_conversation_id = connection.execute(text(
+                'SELECT latest_conversation_id FROM facebook_page_sync_state WHERE id = 1'
+            )).scalar_one()
+
+        assert 'latest_conversation_id' in columns
+        assert 'last_conversation_id' not in columns
+        assert saved_conversation_id == 'CONV_PREVIOUS'
+    finally:
+        engine.dispose()
+
+
+def test_facebook_sync_failure_truncates_progress_message():
+    import unittest.mock as mock
+    from app import SyncJob, _run_facebook_sync, db, default_organization_id
+
+    job_id = str(uuid.uuid4())
+    with app.app_context():
+        db.session.add(SyncJob(
+            id=job_id,
+            organization_id=default_organization_id(),
+            status='queued',
+            message='Queued for test',
+        ))
+        db.session.commit()
+
+    try:
+        with mock.patch(
+            'app.fetch_managed_facebook_messages',
+            side_effect=ValueError('Facebook failure detail ' * 30),
+        ):
+            _run_facebook_sync(job_id)
+
+        with app.app_context():
+            job = SyncJob.query.filter_by(id=job_id).one()
+            assert job.status == 'error'
+            assert job.message.startswith('Đồng bộ thất bại:')
+            assert len(job.progress_message) <= 300
+    finally:
+        with app.app_context():
+            SyncJob.query.filter_by(id=job_id).delete()
+            db.session.commit()
+
+
+def test_facebook_sync_recovery_replaces_stale_progress_message():
+    import unittest.mock as mock
+    from app import (
+        SyncJob, db, default_organization_id,
+        recover_interrupted_facebook_syncs,
+    )
+
+    job_id = str(uuid.uuid4())
+    with app.app_context():
+        db.session.add(SyncJob(
+            id=job_id,
+            organization_id=default_organization_id(),
+            status='running',
+            message='Page 4/7: old progress',
+            progress_message='Page 4/7: old progress',
+        ))
+        db.session.commit()
+
+    try:
+        with mock.patch('app.celery', None), app.app_context():
+            recover_interrupted_facebook_syncs()
+
+        with app.app_context():
+            job = SyncJob.query.filter_by(id=job_id).one()
+            assert job.status == 'error'
+            assert job.progress_message == job.message
+            assert 'bị gián đoạn' in job.progress_message
+    finally:
+        with app.app_context():
+            SyncJob.query.filter_by(id=job_id).delete()
+            db.session.commit()
+
+
 def test_facebook_sync_skips_page_with_persistent_server_error():
     from urllib.error import HTTPError
     import unittest.mock as mock
