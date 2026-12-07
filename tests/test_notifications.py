@@ -2,7 +2,7 @@ import uuid
 
 from app import (
     Customer, Notification, User, add_customer_notification, app, db,
-    default_organization_id,
+    default_organization_id, number_to_vietnamese_words,
 )
 from auth_helpers import csrf_token, login_admin
 from werkzeug.security import generate_password_hash
@@ -90,6 +90,64 @@ def test_customer_create_and_update_notifications_are_persisted():
         ).count() == 1
         db.session.delete(db.session.get(Customer, customer_id))
         db.session.commit()
+
+
+def test_payment_notifications_include_vietnamese_speech_amount():
+    client = login_admin(app.test_client())
+    suffix = uuid.uuid4().hex
+    name = f'Payment voice customer {suffix}'
+
+    with app.app_context():
+        customer = Customer(
+            name=name,
+            organization_id=default_organization_id(),
+        )
+        db.session.add(customer)
+        db.session.flush()
+        add_customer_notification(
+            customer,
+            'deposit_success',
+            'Khách hàng đặt cọc thành công',
+            f'{name} đã đặt cọc 1,005,000 đ cho đơn TEST-VOICE.',
+            target_url='/orders/1',
+        )
+        add_customer_notification(
+            customer,
+            'payment_success',
+            'Khách hàng thanh toán thành công',
+            f'{name} đã thanh toán đủ đơn TEST-VOICE; ghi nhận thêm 12,345,000 đ.',
+            target_url='/orders/1',
+        )
+        customer_id = customer.id
+        db.session.commit()
+
+    try:
+        response = client.get('/notifications')
+        assert response.status_code == 200
+        announcements = {
+            item['event_type']: item['speech_text']
+            for item in response.json['notifications']
+            if item['event_type'] in {'deposit_success', 'payment_success'}
+        }
+        assert announcements['deposit_success'].endswith(
+            'Số tiền một triệu không trăm lẻ năm nghìn đồng.'
+        )
+        assert announcements['payment_success'].endswith(
+            'Số tiền mười hai triệu ba trăm bốn mươi lăm nghìn đồng.'
+        )
+    finally:
+        with app.app_context():
+            db.session.delete(db.session.get(Customer, customer_id))
+            db.session.commit()
+
+
+def test_number_to_vietnamese_words_reads_money_groups_correctly():
+    assert number_to_vietnamese_words(0) == 'không'
+    assert number_to_vietnamese_words(101) == 'một trăm lẻ một'
+    assert number_to_vietnamese_words(123456789) == (
+        'một trăm hai mươi ba triệu bốn trăm năm mươi sáu nghìn '
+        'bảy trăm tám mươi chín'
+    )
 
 
 def test_sales_only_receives_notifications_for_assigned_customers():

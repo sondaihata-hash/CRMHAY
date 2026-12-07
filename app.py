@@ -513,6 +513,84 @@ def add_payment_notification(order, previous_paid_amount, current_paid_amount):
     )
 
 
+def number_to_vietnamese_words(amount):
+    amount = int(amount)
+    if amount == 0:
+        return 'không'
+    if amount < 0:
+        return f'âm {number_to_vietnamese_words(-amount)}'
+
+    digits = ('không', 'một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín')
+    groups = []
+    while amount:
+        groups.append(amount % 1000)
+        amount //= 1000
+
+    parts = []
+    for group_index in range(len(groups) - 1, -1, -1):
+        group = groups[group_index]
+        if group == 0:
+            continue
+
+        hundreds = group // 100
+        tens = (group // 10) % 10
+        units = group % 10
+        words = []
+        if hundreds or (parts and group < 100):
+            words.extend((digits[hundreds], 'trăm'))
+
+        if tens > 1:
+            words.extend((digits[tens], 'mươi'))
+            if units == 1:
+                words.append('mốt')
+            elif units == 4:
+                words.append('tư')
+            elif units == 5:
+                words.append('lăm')
+            elif units:
+                words.append(digits[units])
+        elif tens == 1:
+            words.append('mười')
+            if units == 5:
+                words.append('lăm')
+            elif units:
+                words.append(digits[units])
+        elif units:
+            if hundreds or (parts and group < 100):
+                words.append('lẻ')
+            words.append(digits[units])
+
+        scale_parts = []
+        scale_prefix = ('', 'nghìn', 'triệu')[group_index % 3]
+        if scale_prefix:
+            scale_parts.append(scale_prefix)
+        scale_parts.extend(['tỷ'] * (group_index // 3))
+        words.extend(scale_parts)
+        parts.append(' '.join(words))
+
+    return ' '.join(parts)
+
+
+def notification_speech_text(notification):
+    if notification.event_type not in {'payment_success', 'deposit_success'}:
+        return None
+
+    amount_match = re.search(r'(?<!\d)(\d[\d,]*)\s*đ\b', notification.message, re.IGNORECASE)
+    if not amount_match:
+        app.logger.warning(
+            'Could not extract payment amount for notification %s',
+            notification.id,
+        )
+        return None
+
+    amount = int(amount_match.group(1).replace(',', ''))
+    event = 'đã thanh toán thành công' if notification.event_type == 'payment_success' else 'đã đặt cọc thành công'
+    return (
+        f'{notification.customer.name} {event}. '
+        f'Số tiền {number_to_vietnamese_words(amount)} đồng.'
+    )
+
+
 class SalesCostMapping(db.Model):
     __table_args__ = (
         db.UniqueConstraint('organization_id', 'employee_code', name='uq_sales_cost_mapping_employee'),
@@ -957,8 +1035,10 @@ def notification_feed():
     return {
         'notifications': [{
             'id': notification.id,
+            'event_type': notification.event_type,
             'title': notification.title,
             'message': notification.message,
+            'speech_text': notification_speech_text(notification),
             'target_url': notification.target_url,
             'is_read': notification.is_read,
             'created_at': notification.created_at.strftime('%Y-%m-%dT%H:%M:%SZ'),

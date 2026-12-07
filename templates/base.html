@@ -557,6 +557,55 @@
           const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
           let loading = false;
           let previousUnreadCount = null;
+          let knownNotificationIds = null;
+
+          function announcePaymentNotifications(items) {
+            if (knownNotificationIds === null) {
+              knownNotificationIds = new Set(items.map((item) => String(item.id)));
+              return;
+            }
+
+            const newPayments = [];
+            for (const item of items) {
+              const id = String(item.id);
+              if (knownNotificationIds.has(id)) continue;
+              knownNotificationIds.add(id);
+              if (item.event_type === 'payment_success' || item.event_type === 'deposit_success') {
+                newPayments.push(item);
+              }
+            }
+
+            if (!newPayments.length) return;
+            if (
+              !('speechSynthesis' in window)
+              || typeof window.SpeechSynthesisUtterance !== 'function'
+            ) {
+              console.error('Trình duyệt không hỗ trợ đọc thông báo thanh toán.');
+              return;
+            }
+
+            for (const item of newPayments.reverse()) {
+              if (!item.speech_text) {
+                console.error('Thông báo thanh toán không có nội dung đọc thành tiếng.', item.id);
+                continue;
+              }
+
+              const utterance = new window.SpeechSynthesisUtterance(item.speech_text);
+              utterance.lang = 'vi-VN';
+              const vietnameseVoice = window.speechSynthesis.getVoices()
+                .find((voice) => /^vi(?:-|$)/i.test(voice.lang));
+              if (vietnameseVoice) utterance.voice = vietnameseVoice;
+              utterance.onerror = (event) => {
+                console.error('Không đọc được thông báo thanh toán.', event.error);
+              };
+
+              try {
+                window.speechSynthesis.speak(utterance);
+              } catch (error) {
+                console.error('Không đọc được thông báo thanh toán.', error);
+              }
+            }
+          }
 
           function renderNotifications(items) {
             list.replaceChildren();
@@ -601,6 +650,8 @@
               });
               if (!response.ok) throw new Error(`Tải thông báo thất bại (${response.status}).`);
               const data = await response.json();
+              const notifications = data.notifications || [];
+              announcePaymentNotifications(notifications);
               const count = Number(data.unread_count) || 0;
               if (previousUnreadCount !== null && count > previousUnreadCount) {
                 bell.classList.add('notification-pulse');
@@ -610,7 +661,7 @@
               badge.textContent = count > 99 ? '99+' : String(count);
               badge.classList.toggle('d-none', count < 1);
               bell.setAttribute('aria-label', count ? `Thông báo chưa đọc: ${count}` : 'Thông báo');
-              renderNotifications(data.notifications || []);
+              renderNotifications(notifications);
             } catch (error) {
               console.error(error);
               list.textContent = 'Không thể tải thông báo. Vui lòng thử lại.';
