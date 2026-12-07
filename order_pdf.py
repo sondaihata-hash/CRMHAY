@@ -1,6 +1,7 @@
 import io
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
+from reportlab.lib.utils import simpleSplit
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
@@ -8,14 +9,21 @@ from reportlab.pdfgen import canvas
 
 DEFAULT_ORDER_COMPANY_PROFILE = {
     'company_name': 'CÔNG TY CỔ PHẦN SƠN IHATA VIỆT NAM',
-    'company_address': '4 Phan Huy Ích, Phường 15, Gò Vấp, TP. Hồ Chí Minh',
+    'company_addresses': [{
+        'label': 'Địa chỉ',
+        'address': '4 Phan Huy Ích, Phường 15, Gò Vấp, TP. Hồ Chí Minh',
+    }],
     'company_bank_account': '',
     'company_phone': '',
+    'company_tax_id': '',
 }
 
 
 def build_order_pdf(order, company_profile=None):
     profile = DEFAULT_ORDER_COMPANY_PROFILE.copy()
+    profile['company_addresses'] = [
+        address.copy() for address in DEFAULT_ORDER_COMPANY_PROFILE['company_addresses']
+    ]
     if company_profile:
         profile.update(company_profile)
     stream = io.BytesIO()
@@ -30,10 +38,18 @@ def build_order_pdf(order, company_profile=None):
     pdf.setStrokeColorRGB(.25, .25, .25)
     pdf.rect(10*mm, 10*mm, width-20*mm, height-20*mm)
     pdf.setFont(font, 8)
-    company_lines = [
-        profile['company_name'],
-        f"Địa chỉ: {profile['company_address']}",
-    ]
+    company_lines = simpleSplit(
+        profile['company_name'], font, 8, width-28*mm,
+    )
+    for address in profile['company_addresses']:
+        label = (address.get('label') or 'Địa chỉ').strip()
+        value = (address.get('address') or '').strip()
+        if value:
+            company_lines.extend(simpleSplit(
+                f'{label}: {value}', font, 8, width-28*mm,
+            ))
+    if profile['company_tax_id']:
+        company_lines.append(f"Mã số thuế: {profile['company_tax_id']}")
     if profile['company_bank_account']:
         company_lines.append(f"Số tài khoản: {profile['company_bank_account']}")
     if profile['company_phone']:

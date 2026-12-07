@@ -22,7 +22,10 @@
 <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
   <div class="order-heading">
     <p><b>{{ order_company_profile.company_name }}</b></p>
-    <p>- {{ order_company_profile.company_address }}</p>
+    {% for address in order_company_profile.company_addresses %}
+      <p>- {{ address.label }}: {{ address.address }}</p>
+    {% endfor %}
+    {% if order_company_profile.company_tax_id %}<p>- Mã số thuế: {{ order_company_profile.company_tax_id }}</p>{% endif %}
     <p>- Số tài khoản: {{ order_company_profile.company_bank_account or '....................................................' }}</p>
     <p>Tel: {{ order_company_profile.company_phone or '.................................................................' }}</p>
   </div>

@@ -18,6 +18,15 @@
       allowTaint: false,
       useCORS: false,
       logging: false,
+      onclone: (clonedDocument) => {
+        const captureStyles = clonedDocument.createElement('style');
+        captureStyles.textContent = [
+          'body { background: #fff !important; background-image: none !important; }',
+          'body::before { content: none !important; display: none !important; }',
+          '#order-document-image { background: #fff !important; background-image: none !important; box-shadow: none !important; }',
+        ].join('\n');
+        clonedDocument.head.appendChild(captureStyles);
+      },
     });
 
     return await new Promise((resolve, reject) => {

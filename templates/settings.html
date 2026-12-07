@@ -11,7 +11,7 @@
     <div>
       <p class="kpi-label mb-2">Đơn hàng</p>
       <h2 class="section-title">Thông tin công ty trên đơn hàng</h2>
-      <p class="text-secondary mt-2">Thông tin này hiển thị trên mẫu đơn, bản in và PDF của tổ chức.</p>
+      <p class="text-secondary mt-2">Thông tin này hiển thị trên mẫu đơn, bản in và PDF của tổ chức. Có thể thêm nhiều địa chỉ với nhãn riêng.</p>
     </div>
     <form class="row g-3 mt-1" action="{{ url_for('save_order_company_settings') }}" method="post">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
@@ -19,9 +19,41 @@
         <label class="form-label fw-semibold" for="order-company-name">Tên công ty</label>
         <input id="order-company-name" class="form-control" name="company_name" maxlength="150" value="{{ order_company_profile.company_name }}" required>
       </div>
-      <div class="col-md-6">
-        <label class="form-label fw-semibold" for="order-company-address">Địa chỉ</label>
-        <input id="order-company-address" class="form-control" name="company_address" maxlength="200" value="{{ order_company_profile.company_address }}" required>
+      <div class="col-12">
+        <label class="form-label fw-semibold">Địa chỉ công ty</label>
+        <div id="company-address-list">
+          {% for address in order_company_profile.company_addresses %}
+            <div class="row g-2 align-items-end mb-2 company-address-row">
+              <div class="col-md-3">
+                <label class="form-label small">Tên nhãn</label>
+                <input class="form-control" name="address_label" maxlength="80" value="{{ address.label }}" placeholder="Trụ sở chính">
+              </div>
+              <div class="col-md-8">
+                <label class="form-label small">Địa chỉ</label>
+                <input class="form-control" name="address_value" maxlength="300" value="{{ address.address }}" placeholder="Nhập địa chỉ" required>
+              </div>
+              <div class="col-md-1 d-grid">
+                <button class="btn btn-outline-danger" type="button" data-remove-company-address aria-label="Xóa địa chỉ">×</button>
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+        <template id="company-address-row-template">
+          <div class="row g-2 align-items-end mb-2 company-address-row">
+            <div class="col-md-3">
+              <label class="form-label small">Tên nhãn</label>
+              <input class="form-control" name="address_label" maxlength="80" placeholder="Chi nhánh">
+            </div>
+            <div class="col-md-8">
+              <label class="form-label small">Địa chỉ</label>
+              <input class="form-control" name="address_value" maxlength="300" placeholder="Nhập địa chỉ" required>
+            </div>
+            <div class="col-md-1 d-grid">
+              <button class="btn btn-outline-danger" type="button" data-remove-company-address aria-label="Xóa địa chỉ">×</button>
+            </div>
+          </div>
+        </template>
+        <button class="btn btn-sm btn-outline-secondary mt-1" id="add-company-address" type="button">+ Thêm địa chỉ</button>
       </div>
       <div class="col-md-6">
         <label class="form-label fw-semibold" for="order-company-bank-account">Số tài khoản / ngân hàng</label>
@@ -31,11 +63,37 @@
         <label class="form-label fw-semibold" for="order-company-phone">Điện thoại công ty</label>
         <input id="order-company-phone" class="form-control" name="company_phone" maxlength="50" value="{{ order_company_profile.company_phone }}">
       </div>
+      <div class="col-md-4">
+        <label class="form-label fw-semibold" for="order-company-tax-id">Mã số thuế (MST)</label>
+        <input id="order-company-tax-id" class="form-control" name="company_tax_id" maxlength="50" value="{{ order_company_profile.company_tax_id }}">
+      </div>
       <div class="col-md-2 d-grid align-self-end">
         <button class="btn primary-btn">Lưu thông tin</button>
       </div>
     </form>
   </section>
+  <script>
+    (() => {
+      const list = document.getElementById('company-address-list');
+      const template = document.getElementById('company-address-row-template');
+      const addButton = document.getElementById('add-company-address');
+      if (!list || !template || !addButton) return;
+
+      addButton.addEventListener('click', () => {
+        list.appendChild(template.content.cloneNode(true));
+      });
+      list.addEventListener('click', (event) => {
+        const removeButton = event.target.closest('[data-remove-company-address]');
+        if (!removeButton) return;
+        const row = removeButton.closest('.company-address-row');
+        if (list.querySelectorAll('.company-address-row').length > 1) {
+          row.remove();
+        } else {
+          row.querySelectorAll('input').forEach((input) => { input.value = ''; });
+        }
+      });
+    })();
+  </script>
 
   <section class="panel p-3 p-md-4 mb-4">
     <div class="d-flex justify-content-between align-items-start gap-3 flex-wrap">

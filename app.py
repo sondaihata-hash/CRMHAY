@@ -1458,16 +1458,22 @@ def get_organization_setting_value(key, organization_id, default=None):
 
 ORDER_COMPANY_SETTING_KEYS = {
     'company_name': 'ORDER_COMPANY_NAME',
-    'company_address': 'ORDER_COMPANY_ADDRESS',
     'company_bank_account': 'ORDER_COMPANY_BANK_ACCOUNT',
     'company_phone': 'ORDER_COMPANY_PHONE',
+    'company_tax_id': 'ORDER_COMPANY_TAX_ID',
 }
+ORDER_COMPANY_ADDRESSES_SETTING_KEY = 'ORDER_COMPANY_ADDRESSES'
+ORDER_COMPANY_LEGACY_ADDRESS_SETTING_KEY = 'ORDER_COMPANY_ADDRESS'
 
 
 def get_order_company_profile(organization_id):
     from order_pdf import DEFAULT_ORDER_COMPANY_PROFILE
 
     profile = DEFAULT_ORDER_COMPANY_PROFILE.copy()
+    profile['company_addresses'] = [
+        address.copy()
+        for address in DEFAULT_ORDER_COMPANY_PROFILE['company_addresses']
+    ]
     for field, key in ORDER_COMPANY_SETTING_KEYS.items():
         setting = Setting.query.filter_by(
             organization_id=organization_id,
@@ -1475,6 +1481,51 @@ def get_order_company_profile(organization_id):
         ).first()
         if setting and setting.value is not None:
             profile[field] = setting.value
+
+    addresses_setting = Setting.query.filter_by(
+        organization_id=organization_id,
+        key=ORDER_COMPANY_ADDRESSES_SETTING_KEY,
+    ).first()
+    has_saved_addresses = False
+    if addresses_setting and addresses_setting.value:
+        try:
+            saved_addresses = json.loads(addresses_setting.value)
+        except json.JSONDecodeError:
+            logger.warning(
+                'Invalid order company addresses for organization %s',
+                organization_id,
+            )
+        else:
+            if isinstance(saved_addresses, list):
+                parsed_addresses = []
+                for address in saved_addresses:
+                    if not isinstance(address, dict):
+                        continue
+                    value = address.get('address')
+                    if not isinstance(value, str) or not value.strip():
+                        continue
+                    label = address.get('label')
+                    parsed_addresses.append({
+                        'label': label.strip() if isinstance(label, str) and label.strip() else 'Địa chỉ',
+                        'address': value.strip(),
+                    })
+                if parsed_addresses:
+                    profile['company_addresses'] = parsed_addresses
+                    has_saved_addresses = True
+
+    legacy_address = Setting.query.filter_by(
+        organization_id=organization_id,
+        key=ORDER_COMPANY_LEGACY_ADDRESS_SETTING_KEY,
+    ).first()
+    if (
+        legacy_address
+        and legacy_address.value
+        and not has_saved_addresses
+    ):
+        profile['company_addresses'] = [{
+            'label': 'Địa chỉ',
+            'address': legacy_address.value,
+        }]
     return profile
 
 
@@ -5662,8 +5713,12 @@ def delete_customer(c_id):
 
 @app.route('/settings')
 def settings():
-    items = Setting.query.filter_by(organization_id=active_organization_id()).order_by(Setting.key).all()
     organization_id = active_organization_id()
+    items = Setting.query.filter_by(
+        organization_id=organization_id,
+    ).filter(
+        ~Setting.key.like('ORDER_COMPANY_%'),
+    ).order_by(Setting.key).all()
     facebook_secret_setting_ids = {
         item.id for item in items
         if item.key.startswith('FACEBOOK_') and any(
@@ -5714,19 +5769,39 @@ def save_order_company_settings():
     organization_id = active_organization_id()
     profile_values = {
         'company_name': (request.form.get('company_name') or '').strip(),
-        'company_address': (request.form.get('company_address') or '').strip(),
         'company_bank_account': (request.form.get('company_bank_account') or '').strip(),
         'company_phone': (request.form.get('company_phone') or '').strip(),
+        'company_tax_id': (request.form.get('company_tax_id') or '').strip(),
     }
-    if not profile_values['company_name'] or not profile_values['company_address']:
-        flash('Tên công ty và địa chỉ là bắt buộc.', 'danger')
+    address_labels = request.form.getlist('address_label')
+    address_values = request.form.getlist('address_value')
+    if len(address_labels) != len(address_values):
+        flash('Danh sách địa chỉ không hợp lệ.', 'danger')
+        return redirect(url_for('settings'))
+
+    company_addresses = []
+    for label, address in zip(address_labels, address_values):
+        label = label.strip()
+        address = address.strip()
+        if not address:
+            continue
+        if len(label) > 80 or len(address) > 300:
+            flash('Nhãn hoặc địa chỉ công ty vượt quá độ dài cho phép.', 'danger')
+            return redirect(url_for('settings'))
+        company_addresses.append({
+            'label': label or f'Địa chỉ {len(company_addresses) + 1}',
+            'address': address,
+        })
+
+    if not profile_values['company_name'] or not company_addresses:
+        flash('Tên công ty và ít nhất một địa chỉ là bắt buộc.', 'danger')
         return redirect(url_for('settings'))
 
     maximum_lengths = {
         'company_name': 150,
-        'company_address': 200,
         'company_bank_account': 120,
         'company_phone': 50,
+        'company_tax_id': 50,
     }
     if any(
         len(value) > maximum_lengths[field]
@@ -5749,6 +5824,35 @@ def save_order_company_settings():
                 value=profile_values[field],
                 description=f'Thông tin công ty trên đơn hàng: {field}',
             ))
+
+    serialized_addresses = json.dumps(company_addresses, ensure_ascii=False)
+    addresses_setting = Setting.query.filter_by(
+        organization_id=organization_id,
+        key=ORDER_COMPANY_ADDRESSES_SETTING_KEY,
+    ).first()
+    if addresses_setting:
+        addresses_setting.value = serialized_addresses
+    else:
+        db.session.add(Setting(
+            organization_id=organization_id,
+            key=ORDER_COMPANY_ADDRESSES_SETTING_KEY,
+            value=serialized_addresses,
+            description='Các địa chỉ công ty trên đơn hàng',
+        ))
+
+    legacy_address = Setting.query.filter_by(
+        organization_id=organization_id,
+        key=ORDER_COMPANY_LEGACY_ADDRESS_SETTING_KEY,
+    ).first()
+    if legacy_address:
+        legacy_address.value = company_addresses[0]['address']
+    else:
+        db.session.add(Setting(
+            organization_id=organization_id,
+            key=ORDER_COMPANY_LEGACY_ADDRESS_SETTING_KEY,
+            value=company_addresses[0]['address'],
+            description='Địa chỉ công ty tương thích bản cũ',
+        ))
     record_audit(
         'order.company_profile_update',
         'Setting',

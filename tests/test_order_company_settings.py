@@ -4,6 +4,8 @@ from unittest.mock import patch
 
 from app import (
     Customer,
+    ORDER_COMPANY_ADDRESSES_SETTING_KEY,
+    ORDER_COMPANY_LEGACY_ADDRESS_SETTING_KEY,
     ORDER_COMPANY_SETTING_KEYS,
     Order,
     Setting,
@@ -19,9 +21,13 @@ def test_admin_can_update_company_information_shown_on_orders():
     client = login_admin(app.test_client())
     profile = {
         'company_name': f'Company {suffix}',
-        'company_address': f'Address {suffix}',
+        'company_addresses': [
+            {'label': 'Trụ sở chính', 'address': f'Address {suffix}'},
+            {'label': 'Chi nhánh', 'address': f'Branch {suffix}'},
+        ],
         'company_bank_account': f'Account {suffix}',
         'company_phone': f'Phone {suffix}',
+        'company_tax_id': f'Tax ID {suffix}',
     }
 
     with app.app_context():
@@ -29,7 +35,12 @@ def test_admin_can_update_company_information_shown_on_orders():
         assert admin
         organization_id = admin.organization_id
         previous_settings = {}
-        for field, key in ORDER_COMPANY_SETTING_KEYS.items():
+        setting_keys = [
+            *ORDER_COMPANY_SETTING_KEYS.values(),
+            ORDER_COMPANY_ADDRESSES_SETTING_KEY,
+            ORDER_COMPANY_LEGACY_ADDRESS_SETTING_KEY,
+        ]
+        for key in setting_keys:
             setting = Setting.query.filter_by(
                 organization_id=organization_id,
                 key=key,
@@ -58,7 +69,12 @@ def test_admin_can_update_company_information_shown_on_orders():
         response = client.post(
             '/settings/order-company',
             data={
-                **profile,
+                'company_name': profile['company_name'],
+                'company_bank_account': profile['company_bank_account'],
+                'company_phone': profile['company_phone'],
+                'company_tax_id': profile['company_tax_id'],
+                'address_label': [address['label'] for address in profile['company_addresses']],
+                'address_value': [address['address'] for address in profile['company_addresses']],
                 '_csrf_token': csrf_token(client, '/settings'),
             },
         )
@@ -71,10 +87,19 @@ def test_admin_can_update_company_information_shown_on_orders():
         order_document = client.get(
             f'/orders/{order_id}',
         ).get_data(as_text=True)
-        for value in profile.values():
+        for value in (
+            profile['company_name'],
+            profile['company_bank_account'],
+            profile['company_phone'],
+            profile['company_tax_id'],
+            *(address['label'] for address in profile['company_addresses']),
+            *(address['address'] for address in profile['company_addresses']),
+        ):
             assert value in settings_page
             assert value in order_form
             assert value in order_document
+        assert 'id="add-company-address"' in settings_page
+        assert ORDER_COMPANY_ADDRESSES_SETTING_KEY not in settings_page
 
         with patch(
             'order_pdf.build_order_pdf',

@@ -28,8 +28,11 @@
   {% endif %}
   <div class="panel p-4" id="order-document-image" style="max-width:850px;margin:auto;border:1px solid #555;color:#111">
     <small>
-      <b>{{ order_company_profile.company_name }}</b><br>
-      Địa chỉ: {{ order_company_profile.company_address }}
+      <b>{{ order_company_profile.company_name }}</b>
+      {% for address in order_company_profile.company_addresses %}
+        <br>{{ address.label }}: {{ address.address }}
+      {% endfor %}
+      {% if order_company_profile.company_tax_id %}<br>Mã số thuế: {{ order_company_profile.company_tax_id }}{% endif %}
       {% if order_company_profile.company_bank_account %}<br>Số tài khoản: {{ order_company_profile.company_bank_account }}{% endif %}
       {% if order_company_profile.company_phone %}<br>Điện thoại: {{ order_company_profile.company_phone }}{% endif %}
     </small>
@@ -82,7 +85,7 @@
         {% else %}
           <p class="mb-2">Trạng thái: Đang chờ thanh toán · {{ '{:,.0f}'.format(order.payment.amount) }} đ</p>
           {% if qr_image %}
-            <img src="{{ qr_image }}" alt="Mã QR thanh toán PayOS" width="220" height="220">
+            <img class="d-block mx-auto" src="{{ qr_image }}" alt="Mã QR thanh toán PayOS" width="220" height="220">
           {% endif %}
           {% if order.payment.checkout_url %}
             <p><a href="{{ order.payment.checkout_url }}" target="_blank" rel="noopener noreferrer">Mở thanh toán PayOS</a></p>
