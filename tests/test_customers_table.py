@@ -2,7 +2,7 @@ from datetime import datetime
 from html.parser import HTMLParser
 import uuid
 
-from app import Customer, User, app, db, default_organization_id
+from app import Customer, Order, User, app, db, default_organization_id
 from auth_helpers import login_admin
 
 
@@ -80,6 +80,50 @@ def test_customer_table_cells_follow_their_column_headers():
     finally:
         with app.app_context():
             customer = db.session.get(Customer, customer_id)
+            if customer:
+                db.session.delete(customer)
+            db.session.commit()
+
+
+def test_customer_search_matches_formatted_phone_and_associated_order_code():
+    suffix = uuid.uuid4().hex[:12]
+    name = f'Customer search {suffix}'
+    order_code = f'LOOKUP-{suffix}'
+    client = login_admin(app.test_client())
+
+    with app.app_context():
+        admin = User.query.filter_by(username='test_admin').one()
+        customer = Customer(
+            name=name,
+            organization_id=admin.organization_id or default_organization_id(),
+            phone='+84 (365) 173-904',
+            source='manual',
+        )
+        db.session.add(customer)
+        db.session.flush()
+        order = Order(
+            organization_id=customer.organization_id,
+            customer_id=customer.id,
+            code=order_code,
+        )
+        db.session.add(order)
+        db.session.commit()
+        customer_id, order_id = customer.id, order.id
+
+    try:
+        phone_result = client.get('/customers', query_string={'q': 'O365173904'})
+        assert phone_result.status_code == 200
+        assert name in phone_result.get_data(as_text=True)
+
+        order_result = client.get('/customers', query_string={'q': order_code})
+        assert order_result.status_code == 200
+        assert name in order_result.get_data(as_text=True)
+    finally:
+        with app.app_context():
+            order = db.session.get(Order, order_id)
+            customer = db.session.get(Customer, customer_id)
+            if order:
+                db.session.delete(order)
             if customer:
                 db.session.delete(customer)
             db.session.commit()

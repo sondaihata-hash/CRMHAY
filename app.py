@@ -932,6 +932,15 @@ def get_visible_customer(customer_id):
     return visible_customer_query().filter(Customer.id == customer_id).first_or_404()
 
 
+def normalized_customer_phone_expression():
+    phone = func.coalesce(Customer.phone, '')
+    if db.engine.dialect.name == 'postgresql':
+        return func.regexp_replace(phone, '[^0-9]', '', 'g')
+    for separator in (' ', '-', '+', '(', ')', '.', '/', '\\', '\t', '\r', '\n', '\u00a0'):
+        phone = func.replace(phone, separator, '')
+    return phone
+
+
 @app.route('/notifications')
 def notification_feed():
     user = current_user()
@@ -3449,15 +3458,27 @@ def customers():
     customer_query = base_query
 
     if q:
-        customer_query = customer_query.filter(
-            db.or_(
-                Customer.name.contains(q),
-                Customer.phone.contains(q),
-                Customer.facebook_id.contains(q),
-                Customer.email.contains(q),
-                Customer.tags.contains(q),
+        search_filters = [
+            Customer.name.contains(q),
+            Customer.phone.contains(q),
+            Customer.facebook_id.contains(q),
+            Customer.email.contains(q),
+            Customer.tags.contains(q),
+            Customer.orders.any(Order.code.contains(q)),
+        ]
+        phone_digits = re.sub(r'[^0-9]', '', q)
+        if len(phone_digits) >= 6:
+            phone_terms = {phone_digits}
+            if phone_digits.startswith('0'):
+                phone_terms.add(phone_digits[1:])
+            elif phone_digits.startswith('84') and len(phone_digits) > 2:
+                phone_terms.add('0' + phone_digits[2:])
+            normalized_phone = normalized_customer_phone_expression()
+            search_filters.extend(
+                normalized_phone.contains(term)
+                for term in phone_terms if len(term) >= 6
             )
-        )
+        customer_query = customer_query.filter(db.or_(*search_filters))
 
     page = max(request.args.get('page', 1, type=int), 1)
     pagination = customer_query.order_by(*customer_sort_order(sort)).paginate(
