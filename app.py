@@ -413,7 +413,7 @@ class OrderPayment(db.Model):
 
 
 class Notification(db.Model):
-    __tablename__ = 'notification'
+    __tablename__ = 'crm_notification'
 
     id = db.Column(db.Integer, primary_key=True)
     organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=False, index=True)
@@ -1202,7 +1202,7 @@ def readyz():
         required = {
             'organization', 'user', 'customer', 'order', 'reminder', 'setting',
             'facebook_inbox_page', 'facebook_inbox_conversation',
-            'facebook_inbox_message', 'notification',
+            'facebook_inbox_message', 'crm_notification',
         }
         if not required.issubset(tables):
             raise RuntimeError('database migrations are incomplete')
