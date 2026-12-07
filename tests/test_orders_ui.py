@@ -44,6 +44,7 @@ def test_orders_list_keeps_order_actions_visible_on_small_screens():
         assert 'orders-action-column' in html
         assert 'navbar-expand-xxl' in html
         assert '.topbar .navbar-nav .nav-link' in html
+        assert '.topbar {\n        position: relative;\n        z-index: 1030;' in document_html
         assert 'white-space: nowrap;' in html
         assert f'href="/orders/{order_id}">Mở đơn</a>' in html
         assert f'id="mobile-order-status-{order_id}"' in html
