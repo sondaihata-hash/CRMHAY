@@ -50,7 +50,7 @@ def test_orders_list_keeps_order_actions_visible_on_small_screens():
         assert 'id="copy-order-image"' in document_html
         assert 'id="order-document-image"' in document_html
         assert '/static/vendor/html2canvas.min.js' in document_html
-        assert '/static/js/order_image_copy.js' in document_html
+        assert '/static/js/order_image_copy.js?v=2' in document_html
     finally:
         with app.app_context():
             order = Order.query.filter_by(code=order_code).first()
