@@ -1,3 +1,5 @@
+import io
+import re
 import uuid
 from types import SimpleNamespace
 
@@ -17,6 +19,9 @@ from app import (
     commission_sheet_location,
     db,
     order_commission_summary,
+    calculate_order_commission_amount,
+    calculate_order_commission_breakdown,
+    match_commission_cost_rows,
     parse_commission_sheet_csv,
 )
 from auth_helpers import csrf_token, ensure_test_admin, login_admin
@@ -80,6 +85,11 @@ def test_commission_requires_completed_fully_paid_order_and_all_costs():
 
     result = order_commission_summary(order)
     assert result == {'status': 'calculated', 'commission': 60, 'missing_items': 0}
+    breakdown = calculate_order_commission_breakdown(order)
+    assert breakdown['commission'] == 60
+    assert [line['commission'] for line in breakdown['lines']] == [60, 0]
+    assert [line['allocated_discount'] for line in breakdown['lines']] == [20, 10]
+    assert [line['net_revenue'] for line in breakdown['lines']] == [180, 90]
 
     order.status = 'Đang xử lý'
     assert order_commission_summary(order)['status'] == 'not_completed'
@@ -93,6 +103,240 @@ def test_commission_requires_completed_fully_paid_order_and_all_costs():
         'commission': None,
         'missing_items': 1,
     }
+
+
+def test_cost_image_matching_handles_name_variants_and_reports_unit_mismatch():
+    order_items = [
+        SimpleNamespace(
+            id=1,
+            product_code='HGM 251.241',
+            product_name='Sơn đá hạt',
+            unit='thùng',
+        ),
+        SimpleNamespace(
+            id=2,
+            product_code='HGS 251.142',
+            product_name='Sơn đá hạt',
+            unit='thùng',
+        ),
+        SimpleNamespace(
+            id=3,
+            product_code='primer',
+            product_name='sơn lót gai theo màu HGM 251.241',
+            unit='lít',
+        ),
+        SimpleNamespace(
+            id=4,
+            product_code='primer',
+            product_name='sơn lót gai theo màu HGM 251.142',
+            unit='lít',
+        ),
+    ]
+    cost_rows = [
+        {
+            'product_code': '',
+            'product_name': 'Sơn đá IHATA HGM 251.241',
+            'unit': 'Thùng 25kg',
+            'cost_price': 1029000,
+        },
+        {
+            'product_code': '',
+            'product_name': 'Sơn đá IHATA HGM 251.142',
+            'unit': 'Thùng 25kg',
+            'cost_price': 1029000,
+        },
+        {
+            'product_code': '',
+            'product_name': 'Sơn lót Primer IHATA nhám theo màu HGM 251.241',
+            'unit': 'kg',
+            'cost_price': 66150,
+        },
+        {
+            'product_code': '',
+            'product_name': 'Sơn lót Primer IHATA nhám theo màu HGM 251.142',
+            'unit': 'kg',
+            'cost_price': 66150,
+        },
+    ]
+
+    matches = match_commission_cost_rows(order_items, cost_rows)
+
+    assert matches[1] == cost_rows[0]
+    assert matches[2] == cost_rows[1]
+    assert matches[3] == cost_rows[2]
+    assert matches[4] == cost_rows[3]
+
+
+def test_order_document_displays_calculated_commission():
+    suffix = uuid.uuid4().hex[:12]
+    with app.app_context():
+        admin = User.query.filter_by(username='test_admin').first()
+        assert admin
+        customer = Customer(
+            name=f'Commission order customer {suffix}',
+            organization_id=admin.organization_id,
+        )
+        db.session.add(customer)
+        db.session.flush()
+        order = Order(
+            organization_id=admin.organization_id,
+            customer_id=customer.id,
+            sales_user_id=admin.id,
+            code=f'COMMISSION-ORDER-{suffix}',
+            total_amount=300000,
+            paid_amount=300000,
+            status='Hoàn tất',
+        )
+        order.items.append(OrderItem(
+            product_code='COMMISSION-TEST',
+            product_name='Commission test product',
+            unit='cái',
+            quantity=1,
+            unit_price=300000,
+            cost_price_snapshot=200000,
+        ))
+        db.session.add(order)
+        db.session.commit()
+        customer_id, order_id = customer.id, order.id
+
+    try:
+        response = login_admin(app.test_client()).get(f'/orders/{order_id}')
+        assert response.status_code == 200
+        page = response.get_data(as_text=True)
+        assert 'Tính hoa hồng' in page
+        assert '100,000 đ' in page
+        assert f'/orders/{order_id}/commission' in page
+    finally:
+        with app.app_context():
+            order = db.session.get(Order, order_id)
+            if order:
+                db.session.delete(order)
+            customer = db.session.get(Customer, customer_id)
+            if customer:
+                db.session.delete(customer)
+            db.session.commit()
+
+
+def test_cost_image_review_applies_confirmed_price_and_recalculates(monkeypatch):
+    suffix = uuid.uuid4().hex[:12]
+    with app.app_context():
+        admin = User.query.filter_by(username='test_admin').first()
+        assert admin
+        customer = Customer(
+            name=f'Cost image customer {suffix}',
+            organization_id=admin.organization_id,
+        )
+        db.session.add(customer)
+        db.session.flush()
+        order = Order(
+            organization_id=admin.organization_id,
+            customer_id=customer.id,
+            sales_user_id=admin.id,
+            code=f'COST-IMAGE-{suffix}',
+            total_amount=300000,
+            paid_amount=300000,
+            status='Hoàn tất',
+        )
+        order.items.append(OrderItem(
+            product_code='HGM-251.241',
+            product_name='Sơn đá IHATA HGM 251.241',
+            unit='Lon 5kg',
+            quantity=1,
+            unit_price=300000,
+        ))
+        db.session.add(order)
+        db.session.commit()
+        customer_id, order_id = customer.id, order.id
+        item_id = order.items[0].id
+
+    monkeypatch.setattr(crm, 'read_commission_cost_image', lambda _image: {
+        'rows': [{
+            'product_code': '',
+            'product_name': 'Sơn đá IHATA HGM 251.241',
+            'unit': 'Lon 5kg',
+            'quantity': 2,
+            'unit_price': 246960,
+            'line_total': 493920,
+            'cost_price': 246960,
+            'discount_allocated': 0,
+        }],
+        'discount_amount': 0,
+        'vat_label': 'Thuế GTGT 8%',
+    })
+    client = login_admin(app.test_client())
+    try:
+        token = csrf_token(client, f'/orders/{order_id}')
+        review = client.post(
+            f'/orders/{order_id}/commission-cost-image',
+            data={
+                '_csrf_token': token,
+                'cost_image': (io.BytesIO(b'image bytes'), 'cost.png'),
+            },
+            content_type='multipart/form-data',
+        )
+        assert review.status_code == 200
+        review_html = review.get_data(as_text=True)
+        assert 'Giá vốn sau CK' in review_html
+        assert '246,960 đ' in review_html
+        assert 'name="cost_price_' not in review_html
+        assert 'type="number"' not in review_html
+        assert 'Tất cả dòng đã được đối chiếu tự động' in review_html
+        assert 'Chi tiết hoa hồng tạm tính từng dòng' in review_html
+        assert 'Doanh thu sau CK' in review_html
+        assert '53,040 đ' in review_html
+        assert 'Thuế GTGT 8%' in review_html
+        review_token = re.search(
+            r'name="review_token" value="([^"]+)"',
+            review_html,
+        ).group(1)
+
+        invalid_token_response = client.post(
+            f'/orders/{order_id}/commission-cost-image',
+            data={
+                '_csrf_token': token,
+                'apply_costs': '1',
+                'review_token': 'tampered-token',
+            },
+        )
+        assert invalid_token_response.status_code == 302
+        with app.app_context():
+            assert db.session.get(OrderItem, item_id).cost_price_snapshot is None
+
+        applied = client.post(
+            f'/orders/{order_id}/commission-cost-image',
+            data={
+                '_csrf_token': token,
+                'apply_costs': '1',
+                'review_token': review_token,
+            },
+        )
+        assert applied.status_code == 302
+        with app.app_context():
+            saved_order = db.session.get(Order, order_id)
+            assert saved_order.items[0].cost_price_snapshot == 246960
+            assert order_commission_summary(saved_order) == {
+                'status': 'calculated',
+                'commission': 53040,
+                'missing_items': 0,
+            }
+            saved_order.status = 'Đã gửi sản xuất'
+            saved_order.paid_amount = 0
+            assert calculate_order_commission_amount(saved_order) == {
+                'commission': 53040,
+                'missing_items': 0,
+            }
+            db.session.commit()
+        order_page = client.get(f'/orders/{order_id}').get_data(as_text=True)
+        assert 'Tạm tính 53,040 đ' in order_page
+    finally:
+        with app.app_context():
+            order = db.session.get(Order, order_id)
+            if order:
+                db.session.delete(order)
+            customer = db.session.get(Customer, customer_id)
+            if customer:
+                db.session.delete(customer)
+            db.session.commit()
 
 
 def test_sheet_sync_maps_employee_and_backfills_only_missing_snapshots(monkeypatch):

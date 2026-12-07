@@ -4,33 +4,131 @@
     <div>
       <p class="kpi-label mb-2">Trung tâm điều hành</p>
       <h1 class="page-title">Tổng quan CRM</h1>
-      <p class="text-secondary mt-2 mb-0">Theo dõi khách hàng, doanh thu và các việc cần xử lý trong một màn hình.</p>
+      <p class="text-secondary mt-2 mb-0">Bảng thống kê khách hàng, đơn hàng và doanh số.</p>
     </div>
     <div class="toolbar">
-      <a class="btn primary-btn" href="/customers/add">+ Thêm khách hàng</a>
-      <a class="btn secondary-btn" href="/orders">Xem đơn hàng</a>
+      <a class="btn primary-btn" href="{{ url_for('add_customer') }}">+ Thêm khách hàng</a>
+      <a class="btn secondary-btn" href="{{ url_for('orders') }}">Xem đơn hàng</a>
       <a class="btn secondary-btn" href="{{ url_for('commission_report') }}">Báo cáo hoa hồng</a>
     </div>
   </div>
 
   <div class="row g-3 mb-4">
-    <div class="col-sm-6 col-xl-3"><div class="kpi-card metric-card"><div class="metric-icon metric-blue">KH</div><div><div class="kpi-label">Tổng khách hàng</div><div class="kpi-value">{{ '{:,.0f}'.format(customer_count) }}</div></div></div></div>
-    <div class="col-sm-6 col-xl-3"><div class="kpi-card metric-card"><div class="metric-icon metric-teal">☎</div><div><div class="kpi-label">Có số điện thoại</div><div class="kpi-value">{{ '{:,.0f}'.format(phone_count) }}</div></div></div></div>
-    <div class="col-sm-6 col-xl-3"><div class="kpi-card metric-card"><div class="metric-icon metric-amber">DH</div><div><div class="kpi-label">Tổng đơn hàng</div><div class="kpi-value">{{ '{:,.0f}'.format(order_count) }}</div></div></div></div>
-    <div class="col-sm-6 col-xl-3"><div class="kpi-card metric-card"><div class="metric-icon metric-coral">₫</div><div><div class="kpi-label">Doanh thu tháng này</div><div class="kpi-value metric-money">{{ '{:,.0f}'.format(month_revenue) }}<small> đ</small></div></div></div></div>
+    <div class="col-sm-6 col-xl-4">
+      <a class="kpi-card metric-card text-decoration-none text-reset" href="{{ url_for('customer_statistics') }}" aria-label="Xem thống kê khách hàng theo ngày, tuần, tháng và năm">
+        <div class="metric-icon metric-blue">KH</div>
+        <div><div class="kpi-label">Tổng khách hàng</div><div class="kpi-value">{{ '{:,.0f}'.format(customer_count) }}</div><div class="small text-primary mt-1">Xem thống kê theo thời gian →</div></div>
+      </a>
+    </div>
+    <div class="col-sm-6 col-xl-4">
+      <a class="kpi-card metric-card text-decoration-none text-reset" href="{{ url_for('customer_phone_statistics') }}" aria-label="Xem thống kê khách có số điện thoại theo Page và Sales phụ trách">
+        <div class="metric-icon metric-teal">☎</div>
+        <div><div class="kpi-label">Có số điện thoại</div><div class="kpi-value">{{ '{:,.0f}'.format(phone_count) }}</div><div class="small text-primary mt-1">Thống kê theo Page / Sales →</div></div>
+      </a>
+    </div>
+    <div class="col-sm-6 col-xl-4">
+      <a class="kpi-card metric-card text-decoration-none text-reset" href="{{ url_for('customer_location_statistics') }}" aria-label="Xem thống kê khách mới theo tỉnh thành và nơi ở">
+        <div class="metric-icon metric-blue">+</div>
+        <div><div class="kpi-label">Khách mới tháng này</div><div class="kpi-value">{{ '{:,.0f}'.format(month_customer_count) }}</div><div class="small text-primary mt-1">Thống kê theo nơi ở →</div></div>
+      </a>
+    </div>
+    <div class="col-sm-6 col-xl-4">
+      <div class="kpi-card metric-card">
+        <div class="metric-icon metric-amber">DH</div>
+        <div><div class="kpi-label">Tổng đơn hàng</div><div class="kpi-value">{{ '{:,.0f}'.format(order_count) }}</div></div>
+      </div>
+    </div>
+    <div class="col-sm-6 col-xl-4">
+      <div class="kpi-card metric-card">
+        <div class="metric-icon metric-amber">+</div>
+        <div><div class="kpi-label">Đơn hàng tháng này</div><div class="kpi-value">{{ '{:,.0f}'.format(month_order_count) }}</div></div>
+      </div>
+    </div>
+    <div class="col-sm-6 col-xl-4">
+      <div class="kpi-card metric-card">
+        <div class="metric-icon metric-coral">₫</div>
+        <div><div class="kpi-label">Giá trị đơn tháng này</div><div class="kpi-value metric-money">{{ '{:,.0f}'.format(month_revenue) }}<small> đ</small></div></div>
+      </div>
+    </div>
   </div>
 
   <div class="row g-4 mb-4">
-    <div class="col-xl-7">
-      <section class="panel p-4 h-100">
-        <div class="d-flex justify-content-between align-items-start gap-3 mb-4"><div><div class="kpi-label">Dòng tiền</div><h2 class="section-title">Doanh thu tích lũy</h2></div><strong class="summary-total">{{ '{:,.0f}'.format(revenue) }} đ</strong></div>
-        <div class="revenue-stage"><div class="revenue-line"></div><div class="revenue-label revenue-label-top">Tổng doanh thu</div><div class="revenue-label revenue-label-bottom">Đơn hàng đang được ghi nhận</div></div>
-        <div class="d-flex justify-content-between small text-secondary mt-3"><span>{{ order_count }} đơn hàng</span><a href="/orders" class="text-decoration-none">Mở báo cáo đơn hàng →</a></div>
+    <div class="col-12">
+      <section class="panel p-4">
+        <div class="d-flex justify-content-between align-items-start gap-3 flex-wrap mb-3">
+          <div>
+            <div class="kpi-label">Tăng trưởng khách hàng</div>
+            <h2 class="section-title mb-1">Khách hàng mới theo {{ trend_period_options[customer_trend_period]|lower }}</h2>
+            <p class="small text-secondary mb-0">Số khách mới và mức tăng/giảm so với kỳ liền trước.</p>
+          </div>
+          <nav class="toolbar" aria-label="Khoảng thời gian biểu đồ khách hàng">
+            {% for period, label in trend_period_options.items() %}
+              <a class="btn btn-sm {{ 'primary-btn' if customer_trend_period == period else 'secondary-btn' }}"
+                 href="{{ url_for('index', customer_period=period) }}"
+                 {% if customer_trend_period == period %}aria-current="page"{% endif %}>Theo {{ label|lower }}</a>
+            {% endfor %}
+          </nav>
+        </div>
+        <div class="customer-chart-scroll">
+          <div class="customer-bar-chart" role="group" aria-label="Biểu đồ tăng giảm khách hàng theo {{ trend_period_options[customer_trend_period]|lower }}">
+            {% for bucket in customer_trend_buckets %}
+              <div class="customer-bar-column"
+                   title="{{ bucket.label }}: {{ bucket.count }} khách mới. {{ bucket.delta_description }}"
+                   aria-label="{{ bucket.label }}, {{ bucket.count }} khách mới, {{ bucket.delta_description }}">
+                <span class="customer-bar-count">{{ '{:,.0f}'.format(bucket.count) }}</span>
+                <span class="customer-trend-delta {{ bucket.delta_class }}" title="{{ bucket.delta_description }}">{{ bucket.delta_label }}</span>
+                <span class="customer-bar-track">
+                  <span class="customer-bar{% if not bucket.count %} customer-bar-zero{% endif %}" style="height: {{ bucket.bar_height }}%"></span>
+                </span>
+                <span class="customer-bar-label">{{ bucket.chart_label }}</span>
+              </div>
+            {% endfor %}
+          </div>
+        </div>
       </section>
     </div>
+  </div>
+
+  <div class="row g-4 mb-4">
     <div class="col-xl-5">
-      <section class="panel p-4 h-100"><div class="kpi-label">Phân bổ nguồn khách</div><h2 class="section-title mb-4">Kênh tạo khách</h2>
-        {% for item in source_summary %}<div class="distribution-row"><div class="d-flex justify-content-between small mb-2"><span>{{ item[0] or 'Chưa phân loại' }}</span><strong>{{ item[1] }}</strong></div><div class="progress-track"><span style="width: {{ ((item[1] / customer_count * 100) if customer_count else 0)|round(0) }}%"></span></div></div>{% else %}<p class="text-secondary mb-0">Chưa có dữ liệu nguồn khách.</p>{% endfor %}
+      <section class="panel p-4 h-100">
+        <div class="kpi-label">Doanh số</div>
+        <h2 class="section-title mb-3">Tổng hợp giá trị đơn</h2>
+        <div class="table-responsive">
+          <table class="table table-sm align-middle mb-0">
+            <tbody>
+              <tr><th scope="row">Tất cả đơn hàng</th><td class="text-end fw-bold">{{ '{:,.0f}'.format(revenue) }} đ</td></tr>
+              <tr><th scope="row">Đơn tạo trong tháng</th><td class="text-end fw-bold">{{ '{:,.0f}'.format(month_revenue) }} đ</td></tr>
+              <tr><th scope="row">Số đơn hàng</th><td class="text-end">{{ '{:,.0f}'.format(order_count) }}</td></tr>
+              <tr><th scope="row">Số đơn trong tháng</th><td class="text-end">{{ '{:,.0f}'.format(month_order_count) }}</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <div class="col-xl-7">
+      <section class="panel p-4 h-100">
+        <div class="kpi-label">Nguồn khách hàng</div>
+        <h2 class="section-title mb-3">Thống kê theo nguồn</h2>
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <thead>
+              <tr><th scope="col">Nguồn</th><th scope="col" class="text-end">Khách hàng</th><th scope="col" class="text-end">Tỷ lệ</th></tr>
+            </thead>
+            <tbody>
+              {% for item in source_summary %}
+                <tr>
+                  <td>{{ item[0] or 'Chưa phân loại' }}</td>
+                  <td class="text-end">{{ '{:,.0f}'.format(item[1]) }}</td>
+                  <td class="text-end">{{ ((item[1] / customer_count * 100) if customer_count else 0)|round(1) }}%</td>
+                </tr>
+              {% else %}
+                <tr><td colspan="3" class="text-center text-secondary py-3">Chưa có dữ liệu khách hàng.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
       </section>
     </div>
   </div>
@@ -38,15 +136,77 @@
   <div class="row g-4 mb-4">
     <div class="col-12">
       <section class="panel p-4">
-        <div class="d-flex justify-content-between align-items-center gap-3 flex-wrap mb-3">
+        <div class="d-flex justify-content-between align-items-start gap-3 mb-3">
           <div>
-            <div class="kpi-label">Việc cần xử lý</div>
-            <h2 class="section-title">Nhắc việc đang chờ</h2>
+            <div class="kpi-label">Pipeline bán hàng</div>
+            <h2 class="section-title mb-0">Thống kê đơn hàng theo trạng thái</h2>
           </div>
-          <div class="toolbar">
-            <span class="badge-soft">{{ reminder_count }} việc</span>
-            <a class="btn secondary-btn btn-sm" href="/reminders">Xem tất cả</a>
-          </div>
+          <a href="{{ url_for('orders') }}" class="text-decoration-none">Chi tiết đơn hàng →</a>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0">
+            <thead>
+              <tr><th scope="col">Trạng thái</th><th scope="col" class="text-end">Số đơn</th><th scope="col" class="text-end">Tổng giá trị</th></tr>
+            </thead>
+            <tbody>
+              {% for item in status_summary %}
+                <tr>
+                  <td>{{ item[0] or 'Chưa xác định' }}</td>
+                  <td class="text-end">{{ '{:,.0f}'.format(item[1]) }}</td>
+                  <td class="text-end">{{ '{:,.0f}'.format(item[2]) }} đ</td>
+                </tr>
+              {% else %}
+                <tr><td colspan="3" class="text-center text-secondary py-3">Chưa có đơn hàng.</td></tr>
+              {% endfor %}
+            </tbody>
+            {% if status_summary %}
+              <tfoot>
+                <tr class="fw-bold"><th scope="row">Tổng cộng</th><td class="text-end">{{ '{:,.0f}'.format(order_count) }}</td><td class="text-end">{{ '{:,.0f}'.format(revenue) }} đ</td></tr>
+              </tfoot>
+            {% endif %}
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div class="row g-4 mb-4">
+    <div class="col-12">
+      <section class="panel table-card">
+        <div class="customer-list-toolbar">
+          <span>Khách hàng mới cập nhật</span>
+          <a href="{{ url_for('customers') }}" class="text-decoration-none">Xem tất cả →</a>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0">
+            <thead>
+              <tr><th scope="col">Khách hàng</th><th scope="col">Liên hệ</th><th scope="col">Nguồn</th><th scope="col">Cập nhật</th><th scope="col"></th></tr>
+            </thead>
+            <tbody>
+              {% for customer in recent_customers %}
+                <tr>
+                  <td><strong>{{ customer.name }}</strong><small class="d-block text-secondary">{{ customer.location or 'Chưa rõ khu vực' }}</small></td>
+                  <td>{{ customer.phone or 'Chưa có số' }}</td>
+                  <td><span class="badge-soft">{{ customer.source or 'CRM' }}</span></td>
+                  <td>{{ customer.created_at.strftime('%d/%m/%Y') if customer.created_at else '—' }}</td>
+                  <td class="text-end"><a href="{{ url_for('customer_detail', c_id=customer.id) }}" class="btn btn-sm btn-outline-primary">Xem</a></td>
+                </tr>
+              {% else %}
+                <tr><td colspan="5" class="text-center text-secondary py-4">Chưa có khách hàng.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div class="row g-4">
+    <div class="col-12">
+      <section class="panel p-4">
+        <div class="d-flex justify-content-between align-items-center gap-3 flex-wrap mb-3">
+          <div><div class="kpi-label">Việc cần xử lý</div><h2 class="section-title mb-0">Nhắc việc đang chờ</h2></div>
+          <div class="toolbar"><span class="badge-soft">{{ reminder_count }} việc</span><a class="btn secondary-btn btn-sm" href="{{ url_for('reminders') }}">Xem tất cả</a></div>
         </div>
         {% if pending_reminders %}
           <div class="list-group list-group-flush">
@@ -69,10 +229,5 @@
         {% endif %}
       </section>
     </div>
-  </div>
-
-  <div class="row g-4">
-    <div class="col-xl-7"><section class="panel table-card"><div class="customer-list-toolbar"><span>Khách hàng mới cập nhật</span><a href="/customers" class="text-decoration-none">Xem tất cả →</a></div><div class="table-responsive"><table class="table mb-0"><thead><tr><th>Khách hàng</th><th>Liên hệ</th><th>Nguồn</th><th></th></tr></thead><tbody>{% for customer in recent_customers %}<tr><td><strong>{{ customer.name }}</strong><small class="d-block text-secondary">{{ customer.location or 'Chưa rõ khu vực' }}</small></td><td>{{ customer.phone or 'Chưa có số' }}</td><td><span class="badge-soft">{{ customer.source or 'CRM' }}</span></td><td class="text-end"><a href="/customers/{{ customer.id }}" class="btn btn-sm btn-outline-primary">Xem</a></td></tr>{% else %}<tr><td colspan="4" class="text-center py-4 text-secondary">Chưa có khách hàng.</td></tr>{% endfor %}</tbody></table></div></section></div>
-    <div class="col-xl-5"><section class="panel p-4 h-100"><div class="d-flex justify-content-between align-items-start mb-3"><div><div class="kpi-label">Trạng thái đơn</div><h2 class="section-title">Pipeline bán hàng</h2></div><a href="/orders" class="text-decoration-none small">Chi tiết →</a></div>{% for item in status_summary %}<div class="pipeline-row"><span class="status-dot"></span><span class="flex-grow-1">{{ item[0] or 'Chưa xác định' }}</span><strong>{{ item[1] }}</strong></div>{% else %}<p class="text-secondary">Chưa có đơn hàng.</p>{% endfor %}</section></div>
   </div>
 {% endblock %}

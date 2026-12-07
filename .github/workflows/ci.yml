@@ -2,16 +2,18 @@ name: CRMHAY CI
 
 on:
   push:
-    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   backend:
     runs-on: ubuntu-latest
     env:
       CRM_SECRET_KEY: ci-only-secret-key
-      CRM_ADMIN_USERNAME: ci-admin
-      CRM_ADMIN_PASSWORD: ci-admin-password
+      CRM_ADMIN_USERNAME: test_admin
+      CRM_ADMIN_PASSWORD: TestAdminPass123!
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,4 +21,20 @@ jobs:
           python-version: "3.11"
       - run: python -m pip install --upgrade pip
       - run: pip install -r requirements.txt
-      - run: pytest -q
+      - run: python -m pip install pytest
+      - run: python -m pytest -q
+
+  deploy-windows:
+    name: Deploy CRM to Windows PC
+    needs: backend
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64, crmhay-production]
+    timeout-minutes: 30
+    env:
+      CRM_DEPLOY_PATH: 'C:\Users\Administrator\Desktop\CRMHAY\CRMHAY'
+      CRM_PYTHON_PATH: 'C:\Python314\python.exe'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy after successful CI
+        shell: powershell
+        run: .\scripts\deploy_windows.ps1 -SourcePath $env:GITHUB_WORKSPACE -DeployPath $env:CRM_DEPLOY_PATH -PythonPath $env:CRM_PYTHON_PATH

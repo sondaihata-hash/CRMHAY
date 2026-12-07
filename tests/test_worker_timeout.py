@@ -3,13 +3,31 @@ import time
 import unittest.mock as mock
 
 from app import (
-    app, _sync_state, _sync_lock,
+    app, _sync_state, _sync_lock, recover_interrupted_facebook_syncs,
     SyncJob, db,
     fetch_managed_facebook_messages,
     MAX_API_CALLS_PER_SYNC, MAX_CONVERSATION_PAGES,
     FACEBOOK_API_TIMEOUT,
 )
 from auth_helpers import csrf_token, login_admin
+
+
+def test_interrupted_local_sync_jobs_are_marked_failed():
+    job_id = 'test-interrupted-sync-job'
+    with mock.patch('app.celery', None), app.app_context():
+        db.session.add(SyncJob(id=job_id, status='queued', message='Queued'))
+        db.session.commit()
+
+        try:
+            recover_interrupted_facebook_syncs()
+            job = db.session.get(SyncJob, job_id)
+
+            assert job.status == 'error'
+            assert job.finished_at is not None
+            assert 'khởi động lại' in job.message
+        finally:
+            db.session.delete(db.session.get(SyncJob, job_id))
+            db.session.commit()
 
 
 def test_sync_facebook_returns_immediately():

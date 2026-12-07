@@ -51,8 +51,14 @@
           <p class="text-secondary mt-2 mb-0">Số tiền hoa hồng do Admin điều chỉnh.</p>
           {% if is_commission_admin and order.commission_override_reason %}<p class="small text-secondary mt-2 mb-0">Lý do: {{ order.commission_override_reason }}</p>{% endif %}
         {% elif commission_summary.status == 'not_completed' %}
+          {% if commission_estimate.commission is not none %}
+            <p class="fw-semibold">Tạm tính: {{ '{:,.0f}'.format(commission_estimate.commission) }} đ</p>
+          {% endif %}
           <div class="alert alert-warning mb-0">Đơn cần chuyển sang trạng thái “Hoàn tất”.</div>
         {% elif commission_summary.status == 'not_fully_paid' %}
+          {% if commission_estimate.commission is not none %}
+            <p class="fw-semibold">Tạm tính: {{ '{:,.0f}'.format(commission_estimate.commission) }} đ</p>
+          {% endif %}
           <div class="alert alert-warning mb-0">Cần ghi nhận đủ tiền thanh toán trước khi tính hoa hồng.</div>
         {% elif commission_summary.status == 'missing_sales' %}
           <div class="alert alert-warning mb-0">Đơn chưa gắn Sales phụ trách.</div>

@@ -1,0 +1,52 @@
+{% extends 'base.html' %}
+{% block content %}
+  <div class="section-header d-flex justify-content-between align-items-start gap-3 flex-wrap">
+    <div>
+      <p class="kpi-label mb-2">Facebook Messenger</p>
+      <h1 class="page-title">Cấu hình webhook</h1>
+    </div>
+    <a class="btn secondary-btn" href="{{ url_for('facebook_inbox') }}">Quay lại hộp thư</a>
+  </div>
+
+  <section class="panel p-3 p-md-4">
+    <p class="text-secondary mt-2">
+      Đăng ký Callback URL trong ứng dụng Meta. Chọn đối tượng Page và các sự kiện
+      <code>messages</code>, <code>messaging_postbacks</code> và <code>message_reads</code>.
+      Ứng dụng cần quyền Messenger phù hợp và được Meta duyệt để nhận tin từ khách hàng.
+    </p>
+    <div class="alert alert-info py-2">
+      <strong>Callback URL:</strong>
+      <code class="user-select-all">{{ facebook_webhook_callback_url }}</code>
+      <div class="small mt-1">Các Page được liên kết sau khi Admin đồng bộ hộp thư.</div>
+    </div>
+    <div class="small text-secondary mb-3">
+      App Secret:
+      {% if facebook_app_secret_configured %}
+        <span class="text-success fw-semibold">đã cấu hình (ẩn)</span>
+      {% else %}
+        <span class="text-warning fw-semibold">chưa cấu hình</span>
+      {% endif %}
+      <span class="mx-2">·</span>
+      Verify Token:
+      {% if facebook_webhook_token_configured %}
+        <span class="text-success fw-semibold">đã cấu hình (ẩn)</span>
+      {% else %}
+        <span class="text-warning fw-semibold">chưa cấu hình</span>
+      {% endif %}
+    </div>
+    <form class="row g-3 align-items-end" action="{{ url_for('save_facebook_webhook_settings') }}" method="post">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_value }}">
+      <div class="col-md-5">
+        <label class="form-label fw-semibold" for="facebook-app-secret">Meta App Secret</label>
+        <input id="facebook-app-secret" name="app_secret" class="form-control" type="password" autocomplete="new-password" placeholder="Để trống để giữ nguyên">
+      </div>
+      <div class="col-md-5">
+        <label class="form-label fw-semibold" for="facebook-verify-token">Webhook Verify Token</label>
+        <input id="facebook-verify-token" name="verify_token" class="form-control" type="password" autocomplete="new-password" placeholder="Để trống để giữ nguyên">
+      </div>
+      <div class="col-md-2 d-grid">
+        <button class="btn primary-btn">Lưu bảo mật</button>
+      </div>
+    </form>
+  </section>
+{% endblock %}

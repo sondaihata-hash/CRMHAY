@@ -1,0 +1,123 @@
+{% extends 'base.html' %}
+{% block content %}
+  <div class="section-header">
+    <div>
+      <p class="kpi-label mb-2">Báo cáo khách hàng</p>
+      <h1 class="page-title">Khách hàng có số điện thoại</h1>
+      <p class="text-secondary mt-2 mb-0">Chọn một cột để xem danh sách khách hàng thuộc nhóm đó.</p>
+    </div>
+    <a class="btn secondary-btn" href="{{ url_for('index') }}">Quay lại Tổng quan</a>
+  </div>
+
+  <div class="kpi-card mb-4">
+    <div class="metric-icon metric-teal">☎</div>
+    <div>
+      <div class="kpi-label">Tổng khách có số điện thoại</div>
+      <div class="kpi-value">{{ '{:,.0f}'.format(phone_customer_count) }}</div>
+    </div>
+  </div>
+
+  <div class="row g-4 mb-4">
+    <div class="col-xl-6">
+      <section class="panel table-card h-100">
+        <div class="customer-list-toolbar">
+          <span>Khách hàng theo Page</span>
+          <span class="text-secondary">{{ page_statistics|length }} Page</span>
+        </div>
+        {% if page_statistics %}
+          <div class="customer-chart-scroll">
+            <div class="customer-bar-chart" role="group" aria-label="Biểu đồ cột khách hàng theo Page">
+              {% for stat in page_statistics %}
+                <a class="customer-bar-column{% if selected_dimension == 'page' and selected_filter_value == stat.value %} customer-bar-column-selected{% endif %}"
+                   href="{{ url_for('customer_phone_statistics', page_name=stat.value) }}"
+                   title="{{ stat.label }}: {{ stat.count }} khách hàng"
+                   aria-label="Page {{ stat.label }}, {{ stat.count }} khách hàng. Bấm để xem danh sách.">
+                  <span class="customer-bar-count">{{ '{:,.0f}'.format(stat.count) }}</span>
+                  <span class="customer-bar-track">
+                    <span class="customer-bar" style="height: {{ stat.bar_height }}%"></span>
+                  </span>
+                  <span class="customer-bar-label">{{ stat.label }}</span>
+                </a>
+              {% endfor %}
+            </div>
+          </div>
+        {% else %}
+          <p class="text-secondary p-4 mb-0">Chưa có khách hàng có số điện thoại.</p>
+        {% endif %}
+      </section>
+    </div>
+
+    <div class="col-xl-6">
+      <section class="panel table-card h-100">
+        <div class="customer-list-toolbar">
+          <span>Khách hàng theo Sales phụ trách</span>
+          <span class="text-secondary">{{ sales_statistics|length }} nhóm</span>
+        </div>
+        {% if sales_statistics %}
+          <div class="customer-chart-scroll">
+            <div class="customer-bar-chart" role="group" aria-label="Biểu đồ cột khách hàng theo Sales phụ trách">
+              {% for stat in sales_statistics %}
+                <a class="customer-bar-column{% if selected_dimension == 'sales' and selected_filter_value == stat.value %} customer-bar-column-selected{% endif %}"
+                   href="{{ url_for('customer_phone_statistics', sales_user_id=stat.value) }}"
+                   title="{{ stat.label }}: {{ stat.count }} khách hàng"
+                   aria-label="Sales {{ stat.label }}, {{ stat.count }} khách hàng. Bấm để xem danh sách.">
+                  <span class="customer-bar-count">{{ '{:,.0f}'.format(stat.count) }}</span>
+                  <span class="customer-bar-track">
+                    <span class="customer-bar" style="height: {{ stat.bar_height }}%"></span>
+                  </span>
+                  <span class="customer-bar-label">{{ stat.label }}</span>
+                </a>
+              {% endfor %}
+            </div>
+          </div>
+        {% else %}
+          <p class="text-secondary p-4 mb-0">Chưa có khách hàng có số điện thoại.</p>
+        {% endif %}
+      </section>
+    </div>
+  </div>
+
+  {% if customer_pagination %}
+    <section class="panel table-card">
+      <div class="customer-list-toolbar">
+        <span>{{ selected_group_label }} · {{ customer_pagination.total }} khách hàng</span>
+        <a class="btn btn-sm secondary-btn" href="{{ url_for('customer_phone_statistics') }}">Bỏ lọc</a>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+          <thead>
+            <tr>
+              <th scope="col">Khách hàng</th>
+              <th scope="col">Số điện thoại</th>
+              <th scope="col">Page</th>
+              <th scope="col">Sales phụ trách</th>
+              <th scope="col">Ngày tạo</th>
+              <th scope="col"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for customer in customer_pagination.items %}
+              <tr>
+                <td><strong>{{ customer.name }}</strong></td>
+                <td><a href="tel:{{ customer.phone }}">{{ customer.phone }}</a></td>
+                <td>{{ customer.page_name or 'Chưa gắn Page' }}</td>
+                <td>{{ customer.assigned_user.username if customer.assigned_user else 'Chưa phân công' }}</td>
+                <td>{{ customer.created_at.strftime('%d/%m/%Y') if customer.created_at else '—' }}</td>
+                <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('customer_detail', c_id=customer.id) }}">Chi tiết</a></td>
+              </tr>
+            {% else %}
+              <tr><td colspan="6" class="text-center text-secondary py-4">Không có khách hàng trong nhóm này.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if customer_pagination.pages > 1 %}
+        <div class="d-flex justify-content-between align-items-center gap-3 p-3">
+          {% if previous_page_url %}<a class="btn btn-sm secondary-btn" href="{{ previous_page_url }}">Trang trước</a>{% else %}<span></span>{% endif %}
+          <span class="small text-secondary">Trang {{ customer_pagination.page }} / {{ customer_pagination.pages }}</span>
+          {% if next_page_url %}<a class="btn btn-sm secondary-btn" href="{{ next_page_url }}">Trang sau</a>{% else %}<span></span>{% endif %}
+        </div>
+      {% endif %}
+    </section>
+  {% endif %}
+{% endblock %}

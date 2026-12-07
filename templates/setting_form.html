@@ -9,7 +9,7 @@
     </div>
     <div class="mb-3">
       <label class="form-label">Value</label>
-      <input class="form-control" name="value" value="{{s.value}}">
+      <input class="form-control" name="value" type="{{ 'password' if is_sensitive else 'text' }}" value="{{ '' if is_sensitive else s.value }}" {% if is_sensitive %}autocomplete="new-password" placeholder="Để trống để giữ nguyên"{% endif %}>
     </div>
     <div class="mb-3">
       <label class="form-label">Mô tả</label>

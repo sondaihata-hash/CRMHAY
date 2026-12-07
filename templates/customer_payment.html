@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block content %}
+  <div class="panel p-4 mx-auto text-center" style="max-width:560px">
+    <h3>Thanh toán đơn hàng</h3>
+    <p>Mã đơn: <strong>{{ payment.order.code }}</strong></p>
+    {% if payment.status == 'paid' %}
+      <div class="alert alert-success">Thanh toán {{ '{:,.0f}'.format(payment.amount) }} đ đã được xác nhận.</div>
+    {% elif payment.status == 'cancelled' %}
+      <div class="alert alert-secondary">Liên kết thanh toán này đã hết hiệu lực. Vui lòng liên hệ nhân viên bán hàng để nhận mã mới.</div>
+    {% else %}
+      <p>Số tiền cần thanh toán: <strong>{{ '{:,.0f}'.format(payment.amount) }} đ</strong></p>
+      {% if qr_image %}
+        <img class="img-fluid mb-3" src="{{ qr_image }}" alt="Mã QR thanh toán PayOS" width="260" height="260">
+      {% endif %}
+      {% if payment.checkout_url %}
+        <p><a class="btn btn-success" href="{{ payment.checkout_url }}" target="_blank" rel="noopener noreferrer">Tiếp tục thanh toán PayOS</a></p>
+      {% else %}
+        <div class="alert alert-warning">Liên kết thanh toán chưa sẵn sàng. Vui lòng liên hệ nhân viên bán hàng.</div>
+      {% endif %}
+      <p class="text-secondary small">Trạng thái sẽ tự cập nhật sau khi PayOS xác nhận giao dịch.</p>
+    {% endif %}
+  </div>
+{% endblock %}

@@ -120,7 +120,7 @@ def test_default_hotline_numbers_include_new_company_numbers():
     assert '0978587075' in DEFAULT_HOTLINE_NUMBERS
 
 
-def test_existing_facebook_phone_is_cleared_when_rescan_has_no_customer_phone():
+def test_facebook_rescan_clears_old_phone_when_no_customer_phone_is_found():
     from app import Customer, db, import_facebook_messages
 
     with app.app_context():
@@ -134,9 +134,33 @@ def test_existing_facebook_phone_is_cleared_when_rescan_has_no_customer_phone():
         import_facebook_messages([{
             'name': 'Rescan Customer', 'facebook_id': 'RESCAN_001',
             'conversation_id': 'RESCAN_CONV', 'message': 'Xin chào',
+            'from_facebook_sync': True,
         }])
 
         assert customer.phone is None or customer.phone == ''
+        db.session.delete(customer)
+        db.session.commit()
+
+
+def test_facebook_import_without_phone_preserves_existing_customer_phone():
+    from app import Customer, db, import_facebook_messages
+
+    with app.app_context():
+        customer = Customer(
+            name='Existing Phone Customer', facebook_id='EXISTING_PHONE_001',
+            source='facebook', phone='0909123456', conversation_id='EXISTING_PHONE_CONV',
+        )
+        db.session.add(customer)
+        db.session.commit()
+
+        import_facebook_messages([{
+            'name': 'Existing Phone Customer',
+            'facebook_id': 'EXISTING_PHONE_001',
+            'conversation_id': 'EXISTING_PHONE_CONV',
+            'message': 'Xin chào',
+        }])
+
+        assert customer.phone == '0909123456'
         db.session.delete(customer)
         db.session.commit()
 
@@ -163,6 +187,12 @@ def test_extract_location_stops_before_phone_without_comma():
     text = "Mình ở Hà Nội sđt 0987654321"
 
     assert extract_location(text) == "Hà Nội"
+
+
+def test_extract_location_stops_before_long_conversational_message():
+    text = "Mình ở Bắc Giang huyện Việt Yên mình là nhà thầu thợ và thi công sơn"
+
+    assert extract_location(text) == "Bắc Giang Huyện Việt Yên"
 
 
 def test_extract_location_ignores_non_location_phrases():
@@ -288,6 +318,31 @@ def test_fetch_facebook_json_keeps_pagination_query_string_valid():
     assert captured['url'].count('?') == 1
     assert 'after=abc' in captured['url']
     assert 'access_token=token_123' in captured['url']
+
+
+def test_fetch_facebook_json_retries_transient_server_errors_once():
+    from urllib.error import HTTPError
+    import unittest.mock as mock
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self):
+            return b'{"data": []}'
+
+    transient_error = HTTPError(
+        'https://graph.facebook.com/v19.0/123', 500, 'Internal Server Error', {}, None,
+    )
+    with mock.patch('app.urlopen', side_effect=[transient_error, FakeResponse()]) as urlopen, \
+         mock.patch('app.time.sleep') as sleep:
+        assert fetch_facebook_json('123', 'token_123') == {'data': []}
+
+    assert urlopen.call_count == 2
+    sleep.assert_called_once_with(1)
 
 
 def test_customers_sort_route_supports_date_newest_and_page():
@@ -667,6 +722,159 @@ def test_fetch_managed_facebook_messages_follows_conversation_paging():
 
     assert len(results) == 2
     assert results[-1]['facebook_id'] == 'CUST_PAGE_25'
+
+
+def test_facebook_sync_stops_at_saved_message_cursor_and_advances_checkpoint():
+    import unittest.mock as mock
+    from app import (
+        FacebookSyncCursor, db, default_organization_id,
+        fetch_managed_facebook_messages, save_facebook_sync_cursors,
+    )
+
+    page_id = f'PAGE_CURSOR_{uuid.uuid4().hex}'
+    conversation_id = f'CONV_CURSOR_{uuid.uuid4().hex}'
+    organization_id = None
+    with app.app_context():
+        organization_id = default_organization_id()
+        db.session.add(FacebookSyncCursor(
+            organization_id=organization_id,
+            page_id=page_id,
+            conversation_id=conversation_id,
+            last_message_id='MESSAGE_2',
+            last_message_at=datetime(2026, 8, 2, 10, 0, 0),
+        ))
+        db.session.commit()
+
+    conversation = {
+        'id': conversation_id,
+        'participants': {'data': [
+            {'id': page_id, 'name': 'My Page'},
+            {'id': 'CUSTOMER_CURSOR', 'name': 'Customer Cursor'},
+        ]},
+        'messages': {'data': [
+            {
+                'id': 'MESSAGE_3',
+                'from': {'id': 'CUSTOMER_CURSOR', 'name': 'Customer Cursor'},
+                'message': 'Số điện thoại 0912345678, tin mới',
+                'created_time': '2026-08-03T10:00:00+0000',
+            },
+            {
+                'id': 'MESSAGE_2',
+                'from': {'id': 'CUSTOMER_CURSOR', 'name': 'Customer Cursor'},
+                'message': 'Tin đã lưu',
+                'created_time': '2026-08-02T10:00:00+0000',
+            },
+            {
+                'id': 'MESSAGE_1',
+                'from': {'id': 'CUSTOMER_CURSOR', 'name': 'Customer Cursor'},
+                'message': 'Tin cũ hơn',
+                'created_time': '2026-08-01T10:00:00+0000',
+            },
+        ], 'paging': {'next': 'older-message-page'}},
+    }
+    calls = []
+
+    def fake_fetch(endpoint, token, extra_params=None):
+        calls.append((endpoint, extra_params))
+        if endpoint == f'{page_id}/conversations':
+            return {'data': [conversation], 'paging': {}}
+        raise AssertionError(f'Unexpected Facebook API request: {endpoint}')
+
+    updates = []
+    progress_updates = []
+    try:
+        with mock.patch('app.fetch_all_facebook_pages', return_value=[{
+            'id': page_id, 'name': 'Cursor Page', 'access_token': 'tok',
+        }]), \
+             mock.patch('app.resolve_page_access_tokens', side_effect=lambda token, pages: pages), \
+             mock.patch('app.fetch_facebook_json', side_effect=fake_fetch), \
+             mock.patch.dict('os.environ', {'FACEBOOK_PAGE_ACCESS_TOKEN': 'tok'}, clear=False):
+            results = fetch_managed_facebook_messages(
+                max_pages=1,
+                max_conversations_per_page=10,
+                checkpoint_updates=updates,
+                organization_id=organization_id,
+                progress_callback=lambda *values: progress_updates.append(values),
+            )
+
+        assert len(results) == 1
+        assert results[0]['message_count'] == 1
+        assert results[0]['message'] == 'Số điện thoại 0912345678, tin mới'
+        assert len(calls) == 1
+        assert 'messages.limit(100){id,' in calls[0][1]['fields']
+        assert updates[0]['last_message_id'] == 'MESSAGE_3'
+        assert progress_updates[-1][:3] == (1, 1, 1)
+
+        with app.app_context():
+            save_facebook_sync_cursors(updates, organization_id)
+            cursor = FacebookSyncCursor.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+                conversation_id=conversation_id,
+            ).one()
+            assert cursor.last_message_id == 'MESSAGE_3'
+            db.session.delete(cursor)
+            db.session.commit()
+    finally:
+        with app.app_context():
+            FacebookSyncCursor.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+                conversation_id=conversation_id,
+            ).delete()
+            db.session.commit()
+
+
+def test_facebook_sync_skips_page_with_persistent_server_error():
+    from urllib.error import HTTPError
+    import unittest.mock as mock
+    from app import fetch_managed_facebook_messages
+
+    page_id = 'PAGE_AFTER_ERROR'
+    pages = [
+        {'id': 'PAGE_TEMP_ERROR', 'name': 'Broken Page', 'access_token': 'tok'},
+        {'id': page_id, 'name': 'Working Page', 'access_token': 'tok'},
+    ]
+
+    def fake_fetch(endpoint, token, extra_params=None):
+        if endpoint == 'PAGE_TEMP_ERROR/conversations':
+            raise HTTPError(endpoint, 500, 'Internal Server Error', {}, None)
+        if endpoint == f'{page_id}/conversations':
+            return {'data': [{
+                'id': 'CONV_AFTER_ERROR',
+                'participants': {'data': [
+                    {'id': page_id, 'name': 'Working Page'},
+                    {'id': 'CUSTOMER_AFTER_ERROR', 'name': 'Customer'},
+                ]},
+                'messages': {'data': [{
+                    'id': 'MESSAGE_AFTER_ERROR',
+                    'from': {'id': 'CUSTOMER_AFTER_ERROR', 'name': 'Customer'},
+                    'message': 'Gọi tôi 0912345678',
+                    'created_time': '2026-08-03T10:00:00+0000',
+                }]},
+            }], 'paging': {}}
+        raise AssertionError(f'Unexpected Facebook API request: {endpoint}')
+
+    warnings = []
+    with mock.patch('app.fetch_all_facebook_pages', return_value=pages), \
+         mock.patch('app.resolve_page_access_tokens', side_effect=lambda token, value: value), \
+         mock.patch('app.fetch_facebook_json', side_effect=fake_fetch), \
+         mock.patch.dict('os.environ', {'FACEBOOK_PAGE_ACCESS_TOKEN': 'tok'}, clear=False):
+        messages = fetch_managed_facebook_messages(
+            max_pages=2,
+            max_conversations_per_page=10,
+            sync_warnings=warnings,
+        )
+
+    assert [message['facebook_id'] for message in messages] == ['CUSTOMER_AFTER_ERROR']
+    assert warnings == ['Broken Page (HTTP 500)']
+
+
+def test_local_facebook_sync_runs_on_three_hour_boundaries():
+    from app import next_local_facebook_sync_time
+
+    assert next_local_facebook_sync_time(datetime(2026, 8, 1, 10, 12)) == datetime(2026, 8, 1, 12, 0)
+    assert next_local_facebook_sync_time(datetime(2026, 8, 1, 12, 0)) == datetime(2026, 8, 1, 15, 0)
 
 
 def test_fetch_managed_facebook_messages_batches_conversations_per_request():

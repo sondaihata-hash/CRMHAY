@@ -1,0 +1,181 @@
+{% extends 'base.html' %}
+{% block content %}
+  <div class="section-header">
+    <div>
+      <p class="kpi-label mb-2">Đọc ảnh giá vốn</p>
+      <h1 class="page-title">{{ order.code }}</h1>
+      <p class="text-secondary mt-2 mb-0">Hệ thống tự đối chiếu từng dòng. Bạn chỉ cần xác nhận hoặc hủy.</p>
+    </div>
+    <a class="btn secondary-btn" href="{{ url_for('order_document', order_id=order.id) }}">Quay lại đơn hàng</a>
+  </div>
+
+  <div class="alert alert-info">
+    Giá vốn lấy từ cột đơn giá, chiết khấu của ảnh được phân bổ theo thành tiền từng dòng. VAT không cộng vào hoa hồng.
+    {% if discount_amount %}<span class="d-block mt-1">Chiết khấu nhận diện: {{ '{:,.0f}'.format(discount_amount) }} đ.</span>{% endif %}
+    {% if vat_label %}<span class="d-block mt-1">{{ vat_label }} đã nhận diện và không được cộng vào hoa hồng.</span>{% endif %}
+  </div>
+
+  <section class="panel table-card mb-4">
+    <div class="customer-list-toolbar">
+      <span>Dòng sản phẩm đọc từ ảnh</span>
+      <span class="text-secondary">{{ cost_rows|length }} dòng</span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead>
+          <tr><th>Sản phẩm trên ảnh</th><th>ĐVT</th><th class="text-end">Số lượng</th><th class="text-end">Đơn giá</th><th class="text-end">Thành tiền</th><th class="text-end">Giá vốn sau CK</th></tr>
+        </thead>
+        <tbody>
+          {% for row in cost_rows %}
+            <tr>
+              <td>{{ row.product_name }}{% if row.product_code %}<small class="d-block text-secondary">{{ row.product_code }}</small>{% endif %}</td>
+              <td>{{ row.unit or '—' }}</td>
+              <td class="text-end">{{ '{:,.3f}'.format(row.quantity) }}</td>
+              <td class="text-end">{{ '{:,.0f}'.format(row.unit_price) }} đ</td>
+              <td class="text-end">{{ '{:,.0f}'.format(row.line_total) }} đ</td>
+              <td class="text-end fw-semibold">{{ '{:,.0f}'.format(row.cost_price) }} đ</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel table-card mb-4">
+    <div class="customer-list-toolbar">
+      <span>Kết quả tự đối chiếu với đơn {{ order.code }}</span>
+      <span class="text-secondary">{{ item_reviews|selectattr('matched_row')|list|length }}/{{ item_reviews|length }} dòng đã ghép</span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead><tr><th>Sản phẩm trong đơn</th><th>ĐVT đơn</th><th>Dòng đã ghép từ ảnh</th><th class="text-end">Giá vốn tự điền</th></tr></thead>
+        <tbody>
+          {% for review in item_reviews %}
+            <tr>
+              <td>
+                {{ review.item.product_name }}
+                {% if review.item.product_code %}<small class="d-block text-secondary">{{ review.item.product_code }}</small>{% endif %}
+              </td>
+              <td>{{ review.item.unit or '—' }}</td>
+              <td>
+                {% if review.matched_row %}
+                  {{ review.matched_row.product_name }}
+                  <small class="d-block {% if review.unit_match %}text-success{% else %}text-warning{% endif %}">
+                    ĐVT ảnh: {{ review.matched_row.unit or 'không đọc được' }}.
+                    {% if review.unit_match %}Tên và ĐVT đã khớp.{% else %}ĐVT khác với đơn; hãy kiểm tra kỹ trước khi xác nhận.{% endif %}
+                  </small>
+                {% else %}
+                  <span class="text-danger">Chưa tìm được dòng duy nhất trong ảnh.</span>
+                  {% if review.item.cost_price_snapshot is not none %}
+                    <small class="d-block text-secondary">Giá vốn đang lưu: {{ '{:,.0f}'.format(review.item.cost_price_snapshot) }} đ; không thay đổi nếu hủy.</small>
+                  {% endif %}
+                {% endif %}
+              </td>
+              <td class="text-end fw-semibold">
+                {% if review.matched_row %}
+                  {{ '{:,.0f}'.format(review.matched_row.cost_price) }} đ
+                {% elif review.item.cost_price_snapshot is not none %}
+                  {{ '{:,.0f}'.format(review.item.cost_price_snapshot) }} đ
+                {% else %}
+                  —
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  {% if not can_confirm %}
+    <div class="alert alert-warning">Chưa thể xác nhận vì còn dòng chưa ghép chắc chắn. Hãy hủy, kiểm tra lại sản phẩm trong đơn hoặc tải ảnh rõ hơn.</div>
+  {% elif unit_mismatch_count %}
+    <div class="alert alert-warning">{{ unit_mismatch_count }} dòng có đơn vị tính khác giữa đơn và ảnh. Giá vẫn được tự ghép theo tên sản phẩm; vui lòng kiểm tra đơn vị trước khi xác nhận.</div>
+  {% else %}
+    <div class="alert alert-success">Tất cả dòng đã được đối chiếu tự động theo tên sản phẩm và đơn vị tính.</div>
+  {% endif %}
+
+  <section class="panel table-card mb-4">
+    <div class="customer-list-toolbar">
+      <span>Chi tiết hoa hồng tạm tính từng dòng</span>
+      <span class="fw-semibold">
+        {% if commission_breakdown.commission is not none %}
+          Tổng: {{ '{:,.0f}'.format(commission_breakdown.commission) }} đ
+        {% else %}
+          Chưa đủ giá vốn cho {{ commission_breakdown.missing_items }} dòng
+        {% endif %}
+      </span>
+    </div>
+    <div class="alert alert-info rounded-0 mb-0">
+      Hoa hồng từng dòng = doanh thu sau chiết khấu đơn trừ tổng giá vốn của dòng, không tính VAT; số âm được tính bằng 0.
+    </div>
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead>
+          <tr>
+            <th>Sản phẩm</th>
+            <th class="text-end">SL</th>
+            <th class="text-end">Đơn giá bán</th>
+            <th class="text-end">Doanh thu</th>
+            <th class="text-end">CK phân bổ</th>
+            <th class="text-end">Doanh thu sau CK</th>
+            <th class="text-end">Giá vốn/ĐVT ảnh</th>
+            <th class="text-end">Tổng giá vốn</th>
+            <th class="text-end">Hoa hồng tạm tính</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for line in commission_breakdown.lines %}
+            <tr>
+              <td>{{ line.item.product_name }}{% if line.item.product_code %}<small class="d-block text-secondary">{{ line.item.product_code }}</small>{% endif %}</td>
+              <td class="text-end">{{ '{:,.3f}'.format(line.quantity) }}</td>
+              <td class="text-end">{{ '{:,.0f}'.format(line.unit_price) }} đ</td>
+              <td class="text-end">{{ '{:,.0f}'.format(line.gross_revenue) }} đ</td>
+              <td class="text-end">{{ '{:,.0f}'.format(line.allocated_discount) }} đ</td>
+              <td class="text-end">{{ '{:,.0f}'.format(line.net_revenue) }} đ</td>
+              <td class="text-end">
+                {% if line.cost_price is not none %}
+                  {{ '{:,.0f}'.format(line.cost_price) }} đ
+                  <small class="d-block text-secondary">{{ line.cost_price_unit or '—' }}</small>
+                {% else %}
+                  —
+                {% endif %}
+              </td>
+              <td class="text-end">
+                {% if line.cost_total is not none %}{{ '{:,.0f}'.format(line.cost_total) }} đ{% else %}—{% endif %}
+              </td>
+              <td class="text-end fw-semibold">
+                {% if line.commission is not none %}{{ '{:,.0f}'.format(line.commission) }} đ{% else %}Thiếu giá vốn{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+        <tfoot>
+          <tr class="fw-semibold">
+            <td colspan="3">Tổng cộng</td>
+            <td class="text-end">{{ '{:,.0f}'.format(commission_breakdown.subtotal) }} đ</td>
+            <td class="text-end">{{ '{:,.0f}'.format(commission_breakdown.discount) }} đ</td>
+            <td class="text-end">{{ '{:,.0f}'.format(commission_breakdown.net_revenue) }} đ</td>
+            <td></td>
+            <td class="text-end">
+              {% if commission_breakdown.total_cost is not none %}{{ '{:,.0f}'.format(commission_breakdown.total_cost) }} đ{% else %}—{% endif %}
+            </td>
+            <td class="text-end">
+              {% if commission_breakdown.commission is not none %}{{ '{:,.0f}'.format(commission_breakdown.commission) }} đ{% else %}—{% endif %}
+            </td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+  </section>
+
+  <form method="post" action="{{ url_for('upload_order_commission_cost_image', order_id=order.id) }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="apply_costs" value="1">
+    {% if review_token %}<input type="hidden" name="review_token" value="{{ review_token }}">{% endif %}
+    <div class="d-flex justify-content-end gap-2">
+      <a class="btn secondary-btn" href="{{ url_for('order_document', order_id=order.id) }}">Hủy</a>
+      <button class="btn primary-btn" type="submit" {% if not can_confirm %}disabled{% endif %}>Xác nhận giá vốn và tính hoa hồng</button>
+    </div>
+  </form>
+{% endblock %}

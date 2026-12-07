@@ -1,15 +1,20 @@
 from functools import wraps
+from difflib import SequenceMatcher
 import importlib.util
 import pkgutil
 import secrets
 import werkzeug
-from flask import Flask, g, render_template, request, redirect, url_for, flash, Response, send_file, session
+from flask import Flask, abort, g, has_app_context, render_template, request, redirect, url_for, flash, Response, send_file, session
 from flask_sqlalchemy import SQLAlchemy
-from datetime import datetime, timedelta
-from sqlalchemy import text, inspect, func
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+from datetime import datetime, timedelta, timezone
+from sqlalchemy import Integer, String, cast, func, inspect, literal, text
 from sqlalchemy.orm import selectinload
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
+from PIL import Image, ImageOps, UnidentifiedImageError
+import pytesseract
+from pytesseract import pytesseract as tesseract_runtime
 
 if not hasattr(pkgutil, 'get_loader'):
     def _compat_get_loader(module_name):
@@ -44,6 +49,8 @@ import unicodedata
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
+import base64
+import hmac
 import time
 import threading
 import uuid
@@ -73,7 +80,7 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE='Lax',
     SESSION_COOKIE_SECURE=is_production,
-    MAX_CONTENT_LENGTH=2 * 1024 * 1024,
+    MAX_CONTENT_LENGTH=8 * 1024 * 1024,
 )
 
 MOBILE_CORS_ORIGINS = {
@@ -121,7 +128,8 @@ ADMIN_ENDPOINTS = {
     'delete_customer', 'users', 'add_user', 'toggle_user', 'assign_customer',
     'facebook_import_legacy', 'reminders', 'complete_reminder', 'audit_logs',
     'save_commission_sheet', 'sync_commission_sheet', 'map_commission_employee',
-    'override_order_commission',
+    'override_order_commission', 'save_facebook_webhook_settings',
+    'facebook_inbox_sync',
 }
 
 # Background sync state — single-worker safe
@@ -143,6 +151,7 @@ MAX_API_CALLS_PER_SYNC = 10000
 MAX_CONVERSATION_PAGES = 1000
 MAX_PAGE_PAGINATION_ROUNDS = 20
 FACEBOOK_API_TIMEOUT = 15  # seconds per HTTP request
+FACEBOOK_GRAPH_API_VERSION = os.environ.get('FACEBOOK_GRAPH_API_VERSION', 'v27.0')
 API_RATE_DELAY = 0.25  # seconds between Facebook API calls
 DEFAULT_SYNC_CONVERSATION_LIMIT = 5000
 MAX_SYNC_CONVERSATION_LIMIT = 10000
@@ -235,9 +244,89 @@ class SyncJob(db.Model):
     message = db.Column(db.Text, nullable=True)
     imported = db.Column(db.Integer, nullable=False, default=0)
     updated = db.Column(db.Integer, nullable=False, default=0)
+    progress_current = db.Column(db.Integer, nullable=False, default=0)
+    progress_total = db.Column(db.Integer, nullable=False, default=0)
+    progress_message = db.Column(db.String(300), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     started_at = db.Column(db.DateTime, nullable=True)
     finished_at = db.Column(db.DateTime, nullable=True)
+
+
+class FacebookSyncCursor(db.Model):
+    __table_args__ = (
+        db.UniqueConstraint(
+            'organization_id', 'page_id', 'conversation_id',
+            name='uq_facebook_sync_cursor_conversation',
+        ),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=False, index=True)
+    page_id = db.Column(db.String(100), nullable=False)
+    conversation_id = db.Column(db.String(200), nullable=False)
+    last_message_id = db.Column(db.String(200), nullable=True)
+    last_message_at = db.Column(db.DateTime, nullable=True)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class FacebookInboxPage(db.Model):
+    __tablename__ = 'facebook_inbox_page'
+    __table_args__ = (
+        db.UniqueConstraint('organization_id', 'page_id', name='uq_facebook_inbox_page'),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=False, index=True)
+    page_id = db.Column(db.String(100), nullable=False, index=True)
+    page_name = db.Column(db.String(200), nullable=False)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class FacebookInboxConversation(db.Model):
+    __tablename__ = 'facebook_inbox_conversation'
+    __table_args__ = (
+        db.UniqueConstraint(
+            'organization_id', 'page_id', 'conversation_id',
+            name='uq_facebook_inbox_conversation',
+        ),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=False, index=True)
+    page_id = db.Column(db.String(100), nullable=False, index=True)
+    page_name = db.Column(db.String(200), nullable=False)
+    conversation_id = db.Column(db.String(200), nullable=False)
+    customer_id = db.Column(db.Integer, db.ForeignKey('customer.id'), nullable=True, index=True)
+    participant_id = db.Column(db.String(100), nullable=True, index=True)
+    participant_name = db.Column(db.String(200), nullable=False, default='Khách hàng Facebook')
+    last_message_at = db.Column(db.DateTime, nullable=True, index=True)
+    last_message_text = db.Column(db.Text, nullable=True)
+    status = db.Column(db.String(20), nullable=False, default='open', index=True)
+    is_unread = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    labels = db.Column(db.Text, nullable=False, default='[]')
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+    customer = db.relationship('Customer')
+
+
+class FacebookInboxMessage(db.Model):
+    __tablename__ = 'facebook_inbox_message'
+    __table_args__ = (
+        db.UniqueConstraint(
+            'organization_id', 'page_id', 'external_message_id',
+            name='uq_facebook_inbox_message',
+        ),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=False, index=True)
+    page_id = db.Column(db.String(100), nullable=False, index=True)
+    inbox_conversation_id = db.Column(
+        db.Integer, db.ForeignKey('facebook_inbox_conversation.id'), nullable=False, index=True,
+    )
+    external_message_id = db.Column(db.String(200), nullable=False)
+    sender_id = db.Column(db.String(100), nullable=True)
+    sender_name = db.Column(db.String(200), nullable=True)
+    direction = db.Column(db.String(20), nullable=False)
+    message_text = db.Column(db.Text, nullable=True)
+    attachments = db.Column(db.Text, nullable=False, default='[]')
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+    conversation = db.relationship('FacebookInboxConversation')
 
 
 class Order(db.Model):
@@ -259,10 +348,12 @@ class Order(db.Model):
     commission_override_by = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
     commission_override_at = db.Column(db.DateTime, nullable=True)
     points_awarded = db.Column(db.Integer, nullable=False, default=0)
+    production_sent_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     customer = db.relationship('Customer', backref=db.backref('orders', lazy=True))
     sales_user = db.relationship('User', foreign_keys=[sales_user_id])
     commission_override_user = db.relationship('User', foreign_keys=[commission_override_by])
+    payment = db.relationship('OrderPayment', back_populates='order', uselist=False)
 
 
 class OrderItem(db.Model):
@@ -275,6 +366,29 @@ class OrderItem(db.Model):
     unit_price = db.Column(db.Float, nullable=False, default=0)
     cost_price_snapshot = db.Column(db.Float, nullable=True)
     order = db.relationship('Order', backref=db.backref('items', lazy=True, cascade='all, delete-orphan'))
+
+
+class OrderPayment(db.Model):
+    __tablename__ = 'order_payment'
+
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(db.Integer, db.ForeignKey('order.id'), nullable=False, unique=True, index=True)
+    organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    order_code = db.Column(db.BigInteger, unique=True, nullable=False, index=True)
+    public_token = db.Column(db.String(64), unique=True, nullable=True, index=True)
+    amount = db.Column(db.Integer, nullable=False)
+    payment_method = db.Column(db.String(20), nullable=False, default='payos')
+    status = db.Column(db.String(20), nullable=False, default='pending', index=True)
+    checkout_url = db.Column(db.Text, nullable=True)
+    qr_code = db.Column(db.Text, nullable=True)
+    provider_payload = db.Column(db.Text, nullable=True)
+    paid_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    installment = db.Column(db.String(20), nullable=False, default='full', server_default='full')
+    order = db.relationship('Order', back_populates='payment')
+    organization = db.relationship('Organization')
+    user = db.relationship('User')
 
 
 class SalesCostMapping(db.Model):
@@ -600,6 +714,21 @@ def ensure_customer_columns():
     db.session.commit()
 
 
+def ensure_sync_job_columns():
+    columns = {column['name'] for column in inspect(db.engine).get_columns('sync_job')}
+    new_columns = {
+        'progress_current': 'INTEGER NOT NULL DEFAULT 0',
+        'progress_total': 'INTEGER NOT NULL DEFAULT 0',
+        'progress_message': 'VARCHAR(300)',
+    }
+    for column_name, column_type in new_columns.items():
+        if column_name not in columns:
+            db.session.execute(text(
+                f'ALTER TABLE sync_job ADD COLUMN {column_name} {column_type}'
+            ))
+    db.session.commit()
+
+
 def current_user():
     try:
         user_id = session.get('user_id')
@@ -827,7 +956,10 @@ def validate_csrf_token():
 @app.before_request
 def require_authentication():
     if (
-        request.endpoint in {'login', 'index', 'static', 'healthz', 'readyz'}
+        request.endpoint in {
+            'login', 'index', 'static', 'healthz', 'readyz',
+            'customer_order_payment', 'payos_webhook', 'facebook_webhook',
+        }
         or (request.endpoint or '').startswith('api_')
     ):
         return None
@@ -837,7 +969,7 @@ def require_authentication():
         return redirect(url_for('login', next=request.full_path))
     if request.endpoint in ADMIN_ENDPOINTS and user.role != 'admin':
         return 'Bạn không có quyền thực hiện thao tác này.', 403
-    if request.method == 'POST':
+    if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
         return validate_csrf_token()
     return None
 
@@ -854,7 +986,11 @@ def readyz():
     try:
         db.session.execute(text('SELECT 1'))
         tables = set(inspect(db.engine).get_table_names())
-        required = {'organization', 'user', 'customer', 'order', 'reminder', 'setting'}
+        required = {
+            'organization', 'user', 'customer', 'order', 'reminder', 'setting',
+            'facebook_inbox_page', 'facebook_inbox_conversation',
+            'facebook_inbox_message',
+        }
         if not required.issubset(tables):
             raise RuntimeError('database migrations are incomplete')
         return {'status': 'ready'}, 200
@@ -951,7 +1087,7 @@ def normalize_location_name(location):
     normalized = location.strip().title()
     if re.fullmatch(r'tp\.?\s*hcm', location.strip(), re.IGNORECASE):
         return 'Hồ Chí Minh'
-    return normalized.replace('Thành Phố', 'Thành phố')
+    return normalized.replace('Thành Phố', 'Thành phố')[:200].strip()
 
 
 def extract_location(text_value):
@@ -962,7 +1098,9 @@ def extract_location(text_value):
         r'(?:địa\s+chỉ\s+(?:là\s+|ở\s+|tại\s+)?|khu\s+vực\s+|'
         r'quê\s+(?:ở|tại)\s+|đang\s+(?:ở|tại)\s+|'
         r'sống\s+(?:ở|tại)\s+|(?:ở|tại)\s+)'
-        r'(?P<location>.+?)(?=(?:,\s*|\s+)(?:cần|muốn|sđt|số|điện thoại|liên hệ|gọi|để)\b|[;\n]|\.(?=\s|$|(?:cần|muốn|sđt|số|điện thoại|liên hệ|gọi|để)\b)|$)',
+        r'(?P<location>.+?)(?=(?:,\s*|\s+)(?:cần|muốn|sđt|số|điện thoại|liên hệ|gọi|để|'
+        r'mình|tôi|em|anh|chị|bạn|chúng\s+tôi)\b|[;\n]|\.(?=\s|$|'
+        r'(?:cần|muốn|sđt|số|điện thoại|liên hệ|gọi|để|mình|tôi|em|anh|chị|bạn)\b)|$)',
         re.IGNORECASE,
     )
     match = location_prefix.search(text)
@@ -1095,6 +1233,16 @@ def get_setting_value(key, default=None):
     return default
 
 
+def get_organization_setting_value(key, organization_id, default=None):
+    value = os.environ.get(key)
+    if value:
+        return value
+    setting = Setting.query.filter_by(
+        key=key, organization_id=organization_id,
+    ).first()
+    return setting.value if setting and setting.value else default
+
+
 def get_facebook_token():
     return (
         get_setting_value('FACEBOOK_PAGE_ACCESS_TOKEN')
@@ -1206,18 +1354,61 @@ def import_facebook_messages(messages):
             customer.profile_pic = payload['profile_pic'] or customer.profile_pic
             customer.gender = payload['gender'] or customer.gender
             customer.locale = payload['locale'] or customer.locale
-            customer.phone = payload['phone']
+            if item.get('from_facebook_sync'):
+                customer.phone = payload['phone']
+            elif payload['phone']:
+                customer.phone = payload['phone']
             customer.location = payload['location'] or customer.location
             customer.page_name = payload['page_name'] or customer.page_name
             customer.last_message_date = payload['last_message_date']
             customer.message_excerpt = payload['message_excerpt'] or customer.message_excerpt
             customer.notes = payload['notes']
             customer.source = 'facebook'
-            customer.message_count = payload['message_count'] or customer.message_count
+            customer.message_count = (
+                (customer.message_count or 0) + payload['message_count']
+            )
             customer.tags = payload['tags'] or customer.tags
             updated += 1
     db.session.commit()
     return imported, updated
+
+
+def save_facebook_sync_cursors(cursor_updates, organization_id=None):
+    if not cursor_updates:
+        return
+    organization_id = organization_id or active_organization_id()
+    page_ids = {item['page_id'] for item in cursor_updates}
+    conversation_ids = {item['conversation_id'] for item in cursor_updates}
+    existing_cursors = FacebookSyncCursor.query.filter(
+        FacebookSyncCursor.organization_id == organization_id,
+        FacebookSyncCursor.page_id.in_(page_ids),
+        FacebookSyncCursor.conversation_id.in_(conversation_ids),
+    ).all()
+    by_key = {
+        (cursor.page_id, cursor.conversation_id): cursor
+        for cursor in existing_cursors
+    }
+
+    now = datetime.utcnow()
+    for update in cursor_updates:
+        key = (update['page_id'], update['conversation_id'])
+        cursor = by_key.get(key)
+        if cursor is None:
+            cursor = FacebookSyncCursor(
+                organization_id=organization_id,
+                page_id=update['page_id'],
+                conversation_id=update['conversation_id'],
+            )
+            db.session.add(cursor)
+            by_key[key] = cursor
+        cursor_time = parse_facebook_message_time(cursor.last_message_at)
+        update_time = parse_facebook_message_time(update.get('last_message_at'))
+        if cursor_time and update_time and update_time < cursor_time:
+            continue
+        cursor.last_message_id = update.get('last_message_id') or cursor.last_message_id
+        cursor.last_message_at = update_time or cursor.last_message_at
+        cursor.updated_at = now
+    db.session.commit()
 
 
 def fetch_facebook_json(endpoint, access_token, extra_params=None):
@@ -1234,7 +1425,7 @@ def fetch_facebook_json(endpoint, access_token, extra_params=None):
                 params.append((str(key), str(value)))
         url = urlunsplit(parsed._replace(query=urlencode(params)))
     else:
-        base_url = f'https://graph.facebook.com/v19.0/{endpoint}'
+        base_url = f'https://graph.facebook.com/{FACEBOOK_GRAPH_API_VERSION}/{endpoint}'
         params = {'access_token': access_token}
         if extra_params:
             params.update({key: str(value) for key, value in extra_params.items() if value is not None})
@@ -1243,13 +1434,26 @@ def fetch_facebook_json(endpoint, access_token, extra_params=None):
     safe_endpoint = endpoint if not endpoint.startswith('http') else urlsplit(endpoint).path
     t0 = time.time()
     req = Request(url, headers={'User-Agent': 'CRM-HAY/1.0'})
-    try:
-        with urlopen(req, timeout=FACEBOOK_API_TIMEOUT) as response:
-            payload = json.loads(response.read().decode('utf-8'))
-    except Exception as exc:
-        elapsed = time.time() - t0
-        logger.error("Facebook API FAIL %s %.2fs: %s", safe_endpoint, elapsed, exc)
-        raise
+    for attempt in range(2):
+        try:
+            with urlopen(req, timeout=FACEBOOK_API_TIMEOUT) as response:
+                payload = json.loads(response.read().decode('utf-8'))
+            break
+        except HTTPError as exc:
+            if exc.code not in {500, 502, 503, 504} or attempt == 1:
+                elapsed = time.time() - t0
+                logger.error("Facebook API FAIL %s %.2fs: %s", safe_endpoint, elapsed, exc)
+                raise
+            logger.warning(
+                "Facebook API temporary HTTP %d for %s; retrying once.",
+                exc.code, safe_endpoint,
+            )
+            exc.close()
+            time.sleep(1)
+        except Exception as exc:
+            elapsed = time.time() - t0
+            logger.error("Facebook API FAIL %s %.2fs: %s", safe_endpoint, elapsed, exc)
+            raise
     elapsed = time.time() - t0
     logger.info("Facebook API OK %s %.2fs", safe_endpoint, elapsed)
 
@@ -1259,6 +1463,110 @@ def fetch_facebook_json(endpoint, access_token, extra_params=None):
         raise ValueError(message)
 
     return payload
+
+
+def post_facebook_json(endpoint, access_token, payload):
+    url = (
+        f'https://graph.facebook.com/{FACEBOOK_GRAPH_API_VERSION}/'
+        f'{endpoint}?{urlencode({"access_token": access_token})}'
+    )
+    req = Request(
+        url,
+        data=json.dumps(payload).encode('utf-8'),
+        headers={'Content-Type': 'application/json', 'User-Agent': 'CRM-HAY/1.0'},
+        method='POST',
+    )
+    try:
+        with urlopen(req, timeout=FACEBOOK_API_TIMEOUT) as response:
+            result = json.loads(response.read().decode('utf-8'))
+    except HTTPError as exc:
+        response_body = exc.read().decode('utf-8', errors='replace')
+        try:
+            error = json.loads(response_body).get('error') or {}
+            message = error.get('message') or f'HTTP {exc.code}'
+        except (ValueError, AttributeError):
+            message = f'HTTP {exc.code}'
+        logger.error('Facebook send API failed for %s: %s', endpoint, message)
+        raise ValueError(f'Facebook không gửi được tin nhắn: {message}') from exc
+    except (URLError, TimeoutError) as exc:
+        logger.error('Facebook send API unavailable for %s: %s', endpoint, exc)
+        raise ValueError('Không kết nối được Facebook để gửi tin nhắn.') from exc
+
+    if not isinstance(result, dict):
+        raise ValueError('Facebook trả về dữ liệu gửi tin nhắn không hợp lệ.')
+    if result.get('error'):
+        message = (result.get('error') or {}).get('message') or 'Lỗi Graph API'
+        raise ValueError(f'Facebook không gửi được tin nhắn: {message}')
+    return result
+
+
+def upload_facebook_message_attachment(page_id, access_token, uploaded_file):
+    allowed_types = {
+        'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'application/pdf',
+    }
+    content_type = (uploaded_file.mimetype or '').lower()
+    if content_type not in allowed_types:
+        raise ValueError('Chỉ hỗ trợ ảnh JPG, PNG, GIF, WebP hoặc tệp PDF.')
+    content = uploaded_file.read(7 * 1024 * 1024 + 1)
+    if not content:
+        raise ValueError('Tệp tải lên đang trống.')
+    if len(content) > 7 * 1024 * 1024:
+        raise ValueError('Tệp đính kèm vượt quá giới hạn 7 MB.')
+
+    boundary = f'----CRMHay{uuid.uuid4().hex}'
+    attachment_type = 'image' if content_type.startswith('image/') else 'file'
+    attachment_metadata = json.dumps({
+        'attachment': {
+            'type': attachment_type,
+            'payload': {'is_reusable': True},
+        },
+    })
+    filename = os.path.basename(uploaded_file.filename or 'attachment')
+    filename = re.sub(r'[^A-Za-z0-9._-]', '_', filename)[:120] or 'attachment'
+    body = b''.join([
+        f'--{boundary}\r\nContent-Disposition: form-data; name="message"\r\n'
+        'Content-Type: application/json\r\n\r\n'.encode('utf-8'),
+        attachment_metadata.encode('utf-8'),
+        f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="filedata"; '
+        f'filename="{filename}"\r\nContent-Type: {content_type}\r\n\r\n'.encode('utf-8'),
+        content,
+        f'\r\n--{boundary}--\r\n'.encode('utf-8'),
+    ])
+    url = (
+        f'https://graph.facebook.com/{FACEBOOK_GRAPH_API_VERSION}/'
+        f'{page_id}/message_attachments?{urlencode({"access_token": access_token})}'
+    )
+    req = Request(
+        url,
+        data=body,
+        headers={
+            'Content-Type': f'multipart/form-data; boundary={boundary}',
+            'User-Agent': 'CRM-HAY/1.0',
+        },
+        method='POST',
+    )
+    try:
+        with urlopen(req, timeout=FACEBOOK_API_TIMEOUT) as response:
+            result = json.loads(response.read().decode('utf-8'))
+    except HTTPError as exc:
+        response_body = exc.read().decode('utf-8', errors='replace')
+        try:
+            message = (json.loads(response_body).get('error') or {}).get('message')
+        except (ValueError, AttributeError):
+            message = None
+        logger.error('Facebook attachment upload failed for page %s: %s', page_id, message or exc.code)
+        raise ValueError(
+            f'Facebook không tải được tệp đính kèm: {message or "lỗi HTTP"}'
+        ) from exc
+    except (URLError, TimeoutError) as exc:
+        logger.error('Facebook attachment upload unavailable for page %s: %s', page_id, exc)
+        raise ValueError('Không kết nối được Facebook để tải tệp lên.') from exc
+    if not isinstance(result, dict):
+        raise ValueError('Facebook trả về dữ liệu tệp đính kèm không hợp lệ.')
+    attachment_id = (result or {}).get('attachment_id')
+    if not attachment_id:
+        raise ValueError('Facebook không trả về mã tệp đính kèm.')
+    return attachment_id, attachment_type, filename
 
 
 def normalize_customer_name(participants, page_name):
@@ -1347,11 +1655,341 @@ def fetch_all_facebook_pages(token, fetcher=None):
     return all_pages
 
 
-def fetch_managed_facebook_messages(max_pages=None, max_conversations_per_page=None):
+def get_facebook_inbox_pages():
+    token = get_facebook_token()
+    if not token:
+        raise ValueError('Chưa cấu hình Facebook Page Access Token.')
+
+    account_pages = fetch_all_facebook_pages(token)
+    pages = resolve_page_access_tokens(token, account_pages) if account_pages else []
+    if not pages:
+        pages = resolve_facebook_pages(token)
+    if not pages and os.environ.get('FACEBOOK_PAGE_ID'):
+        pages = [{
+            'id': os.environ['FACEBOOK_PAGE_ID'],
+            'name': os.environ.get('FACEBOOK_PAGE_NAME', 'Facebook Page'),
+            'access_token': token,
+        }]
+    if not pages:
+        raise ValueError(
+            'Không lấy được danh sách Facebook Page. Kiểm tra token và quyền quản lý Page.'
+        )
+    return pages
+
+
+def facebook_inbox_attachment_list(message):
+    raw_attachments = message.get('attachments') or []
+    if isinstance(raw_attachments, dict):
+        attachments = raw_attachments.get('data') or []
+    else:
+        attachments = raw_attachments
+    result = []
+    for item in attachments:
+        if not isinstance(item, dict):
+            continue
+        payload = item.get('payload') or {}
+        if not isinstance(payload, dict):
+            payload = {}
+        image_data = payload.get('image_data') or {}
+        url = payload.get('url') or image_data.get('url')
+        result.append({
+            'type': (item.get('type') or 'file')[:30],
+            'url': url if isinstance(url, str) and url.startswith('https://') else None,
+            'name': (item.get('name') or '')[:200],
+        })
+    return result
+
+
+def upsert_facebook_inbox_conversation(
+    organization_id, page, raw_conversation, mark_unread=False,
+):
+    page_id = str(page.get('id') or '')
+    page_name = page.get('name') or 'Facebook Page'
+    participants = (raw_conversation.get('participants') or {}).get('data') or []
+    participant = next(
+        (item for item in participants if str(item.get('id') or '') != page_id),
+        {},
+    )
+    participant_id = str(participant.get('id') or '')
+    participant_name = (participant.get('name') or '').strip()
+    conversation_id = str(raw_conversation.get('id') or '')
+    if not conversation_id and participant_id:
+        conversation_id = f'psid:{participant_id}'
+    if not page_id or not conversation_id:
+        return None
+
+    inbox_conversation = FacebookInboxConversation.query.filter_by(
+        organization_id=organization_id,
+        page_id=page_id,
+        conversation_id=conversation_id,
+    ).first()
+    if inbox_conversation is None and participant_id:
+        inbox_conversation = FacebookInboxConversation.query.filter_by(
+            organization_id=organization_id,
+            page_id=page_id,
+            participant_id=participant_id,
+        ).first()
+        if inbox_conversation:
+            id_collision = FacebookInboxConversation.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+                conversation_id=conversation_id,
+            ).first()
+            if not id_collision:
+                inbox_conversation.conversation_id = conversation_id
+            else:
+                inbox_conversation = id_collision
+
+    customer = None
+    if participant_id:
+        customer = Customer.query.filter_by(
+            organization_id=organization_id,
+            facebook_id=participant_id,
+        ).first()
+    if customer is None and inbox_conversation and inbox_conversation.customer_id:
+        customer = Customer.query.filter_by(
+            id=inbox_conversation.customer_id,
+            organization_id=organization_id,
+        ).first()
+    if customer is None and participant_id:
+        customer = Customer(
+            organization_id=organization_id,
+            name=participant_name or 'Khách hàng Facebook',
+            facebook_id=participant_id,
+            conversation_id=conversation_id,
+            page_name=page_name,
+            source='facebook',
+        )
+        db.session.add(customer)
+        db.session.flush()
+    if customer:
+        if participant_name and (
+            not customer.name or customer.name == 'Khách hàng Facebook'
+        ):
+            customer.name = participant_name
+        customer.facebook_id = participant_id or customer.facebook_id
+        customer.conversation_id = conversation_id
+        customer.page_name = page_name
+        customer.source = 'facebook'
+
+    if inbox_conversation is None:
+        inbox_conversation = FacebookInboxConversation(
+            organization_id=organization_id,
+            page_id=page_id,
+            page_name=page_name,
+            conversation_id=conversation_id,
+            participant_id=participant_id or None,
+            participant_name=participant_name or (
+                customer.name if customer else 'Khách hàng Facebook'
+            ),
+            customer_id=customer.id if customer else None,
+        )
+        db.session.add(inbox_conversation)
+        db.session.flush()
+    else:
+        inbox_conversation.page_name = page_name
+        inbox_conversation.participant_id = participant_id or inbox_conversation.participant_id
+        inbox_conversation.participant_name = participant_name or (
+            customer.name if customer else inbox_conversation.participant_name
+        )
+        inbox_conversation.customer_id = customer.id if customer else inbox_conversation.customer_id
+    if mark_unread:
+        inbox_conversation.is_unread = True
+
+    messages = (raw_conversation.get('messages') or {}).get('data') or []
+    latest_message = None
+    for raw_message in messages:
+        message_id = str(raw_message.get('id') or raw_message.get('mid') or '')
+        if not message_id:
+            continue
+        sender = raw_message.get('from') or {}
+        sender_id = str(sender.get('id') or '')
+        created_at = parse_facebook_message_time(
+            raw_message.get('created_time') or raw_message.get('timestamp')
+        ) or datetime.utcnow()
+        direction = 'outgoing' if sender_id == page_id else 'incoming'
+        existing_message = FacebookInboxMessage.query.filter_by(
+            organization_id=organization_id,
+            page_id=page_id,
+            external_message_id=message_id,
+        ).first()
+        if existing_message is None:
+            db.session.add(FacebookInboxMessage(
+                organization_id=organization_id,
+                page_id=page_id,
+                inbox_conversation_id=inbox_conversation.id,
+                external_message_id=message_id,
+                sender_id=sender_id or None,
+                sender_name=(sender.get('name') or '')[:200] or None,
+                direction=direction,
+                message_text=(raw_message.get('message') or raw_message.get('text') or '')[:10000],
+                attachments=json.dumps(
+                    facebook_inbox_attachment_list(raw_message), ensure_ascii=False,
+                ),
+                created_at=created_at,
+            ))
+        if latest_message is None or created_at > latest_message[0]:
+            latest_message = (created_at, raw_message, direction)
+
+    if latest_message:
+        latest_at, message, latest_direction = latest_message
+        if not inbox_conversation.last_message_at or latest_at >= inbox_conversation.last_message_at:
+            inbox_conversation.last_message_at = latest_at
+            inbox_conversation.last_message_text = (
+                message.get('message') or message.get('text') or
+                ('Tệp đính kèm' if facebook_inbox_attachment_list(message) else '')
+            )[:1000]
+            if latest_direction == 'incoming' and mark_unread:
+                inbox_conversation.is_unread = True
+            if customer:
+                customer.last_message_date = latest_at
+                customer.message_excerpt = inbox_conversation.last_message_text
+    else:
+        updated_at = parse_facebook_message_time(raw_conversation.get('updated_time'))
+        if updated_at and (
+            not inbox_conversation.last_message_at
+            or updated_at > inbox_conversation.last_message_at
+        ):
+            inbox_conversation.last_message_at = updated_at
+    inbox_conversation.updated_at = datetime.utcnow()
+    return inbox_conversation
+
+
+def sync_facebook_inbox(organization_id, requested_page_id=None):
+    pages = get_facebook_inbox_pages()
+    if requested_page_id:
+        pages = [page for page in pages if str(page.get('id')) == str(requested_page_id)]
+        if not pages:
+            raise ValueError('Page không nằm trong danh sách Page được kết nối.')
+
+    imported = 0
+    for page in pages:
+        page_id = str(page.get('id') or '')
+        if not page_id:
+            continue
+        page_name = page.get('name') or 'Facebook Page'
+        page_record = FacebookInboxPage.query.filter_by(
+            organization_id=organization_id,
+            page_id=page_id,
+        ).first()
+        if page_record is None:
+            page_record = FacebookInboxPage(
+                organization_id=organization_id, page_id=page_id, page_name=page_name,
+            )
+            db.session.add(page_record)
+        else:
+            page_record.page_name = page_name
+            page_record.updated_at = datetime.utcnow()
+
+        next_url = None
+        rounds = 0
+        while rounds < 5 and imported < 500:
+            rounds += 1
+            params = None if next_url else {
+                'fields': (
+                    'id,participants{id,name},updated_time,'
+                    'messages.limit(25){id,from{id,name},message,created_time,attachments}'
+                ),
+                'limit': '25',
+            }
+            payload = fetch_facebook_json(
+                next_url or f'{page_id}/conversations',
+                page.get('access_token') or get_facebook_token(),
+                params,
+            )
+            for raw_conversation in payload.get('data') or []:
+                if upsert_facebook_inbox_conversation(
+                    organization_id, page, raw_conversation,
+                ):
+                    imported += 1
+                    if imported >= 500:
+                        break
+            next_url = (payload.get('paging') or {}).get('next')
+            if not next_url or imported >= 500:
+                break
+
+    db.session.commit()
+    return imported, [
+        {'id': str(page.get('id')), 'name': page.get('name') or 'Facebook Page'}
+        for page in pages if page.get('id')
+    ]
+
+
+def parse_facebook_message_time(value):
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, (int, float)):
+        timestamp = value / 1000 if value > 100000000000 else value
+        try:
+            parsed = datetime.fromtimestamp(timestamp, timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    elif value:
+        try:
+            parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        except (AttributeError, TypeError, ValueError):
+            try:
+                parsed = datetime.strptime(value, '%Y-%m-%d %H:%M:%S')
+            except (TypeError, ValueError):
+                return None
+    else:
+        return None
+
+    if parsed.tzinfo:
+        return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
+def new_messages_after_cursor(messages, last_message_id=None, last_message_at=None):
+    new_messages = []
+    for message in messages:
+        message_id = message.get('id')
+        if last_message_id and message_id == last_message_id:
+            return new_messages, True
+        message_at = parse_facebook_message_time(message.get('created_time'))
+        if last_message_at and message_at and message_at < last_message_at:
+            return new_messages, True
+        new_messages.append(message)
+    return new_messages, False
+
+
+def fetch_managed_facebook_messages(
+    max_pages=None, max_conversations_per_page=None, progress_callback=None,
+    checkpoint_updates=None, organization_id=None, sync_warnings=None,
+):
     token = get_facebook_token()
     if not token:
         return []
 
+    if organization_id is None:
+        if has_app_context():
+            organization_id = active_organization_id()
+        else:
+            with app.app_context():
+                organization_id = default_organization_id()
+
+    with app.app_context():
+        cursors = {
+            (cursor.page_id, cursor.conversation_id): (
+                cursor.last_message_id, cursor.last_message_at,
+            )
+            for cursor in FacebookSyncCursor.query.filter_by(
+                organization_id=organization_id,
+            ).all()
+        }
+        legacy_customer_dates = dict(
+            db.session.query(
+                Customer.conversation_id,
+                func.max(Customer.last_message_date),
+            ).filter(
+                Customer.organization_id == organization_id,
+                Customer.source == 'facebook',
+                Customer.conversation_id.isnot(None),
+                Customer.last_message_date.isnot(None),
+            ).group_by(Customer.conversation_id).all()
+        )
+
+    cursor_updates = []
     try:
         page_data = []
         try:
@@ -1381,8 +2019,11 @@ def fetch_managed_facebook_messages(max_pages=None, max_conversations_per_page=N
         api_call_count = 0
         api_call_limit = get_facebook_api_call_limit()
         t_sync_start = time.time()
+        total_scanned = 0
 
         pages_to_sync = page_data if page_limit is None else page_data[:page_limit]
+        if progress_callback:
+            progress_callback(0, len(pages_to_sync), 0, '')
         for page_index, page in enumerate(pages_to_sync):
             page_id = page.get('id')
             page_name = page.get('name') or os.environ.get('FACEBOOK_PAGE_NAME', 'Facebook Page')
@@ -1406,10 +2047,22 @@ def fetch_managed_facebook_messages(max_pages=None, max_conversations_per_page=N
                     break
 
                 params = {
-                    'fields': 'participants{id,name},messages.limit(100){from{id,name},message,created_time}',
+                    'fields': 'participants{id,name},messages.limit(100){id,from{id,name},message,created_time}',
                     'limit': str(CONVERSATIONS_PER_REQUEST),
                 }
-                payload = fetch_facebook_json(next_url or endpoint, page_token, params)
+                try:
+                    payload = fetch_facebook_json(next_url or endpoint, page_token, params)
+                except HTTPError as exc:
+                    if exc.code < 500 or exc.code >= 600:
+                        raise
+                    warning = f'{page_name} (HTTP {exc.code})'
+                    if sync_warnings is not None:
+                        sync_warnings.append(warning)
+                    logger.exception(
+                        'Skipping Page %s after Facebook HTTP %d.',
+                        page_name, exc.code,
+                    )
+                    break
                 api_call_count += 1
                 conversations = payload.get('data', [])
                 if not conversations:
@@ -1422,20 +2075,74 @@ def fetch_managed_facebook_messages(max_pages=None, max_conversations_per_page=N
                     if scanned_for_page >= conversation_limit:
                         break
                     scanned_for_page += 1
+                    total_scanned += 1
                     participants = conversation.get('participants', {}).get('data', [])
                     messages_payload = conversation.get('messages', {})
-                    messages = list(messages_payload.get('data', []))
+                    messages = []
+                    latest_message = None
+                    cursor_key = (page_id, conversation.get('id') or '')
+                    cursor_state = cursors.get(cursor_key)
+                    last_message_id = cursor_state[0] if cursor_state else None
+                    last_message_at = (
+                        parse_facebook_message_time(cursor_state[1]) if cursor_state
+                        else parse_facebook_message_time(
+                            legacy_customer_dates.get(conversation.get('id') or ''),
+                        )
+                    )
+
+                    message_batch = list(messages_payload.get('data', []))
+                    if message_batch:
+                        latest_message = message_batch[0]
+                    new_batch, cursor_found = new_messages_after_cursor(
+                        message_batch, last_message_id, last_message_at,
+                    )
+                    messages.extend(new_batch)
                     message_next_url = (messages_payload.get('paging') or {}).get('next')
-                    while message_next_url and api_call_count < api_call_limit:
+                    while message_next_url and not cursor_found and api_call_count < api_call_limit:
                         message_payload = fetch_facebook_json(message_next_url, page_token)
                         api_call_count += 1
-                        messages.extend(message_payload.get('data', []))
+                        message_batch = list(message_payload.get('data', []))
+                        if latest_message is None and message_batch:
+                            latest_message = message_batch[0]
+                        new_batch, cursor_found = new_messages_after_cursor(
+                            message_batch, last_message_id, last_message_at,
+                        )
+                        messages.extend(new_batch)
                         message_next_url = (message_payload.get('paging') or {}).get('next')
-                    if message_next_url:
+                    if message_next_url and not cursor_found:
                         continue
+                    if latest_message and conversation.get('id'):
+                        latest_message_at = parse_facebook_message_time(
+                            latest_message.get('created_time'),
+                        )
+                        if last_message_at and latest_message_at and latest_message_at < last_message_at:
+                            cursor_updates.append({
+                                'page_id': page_id,
+                                'conversation_id': conversation['id'],
+                                'last_message_id': last_message_id,
+                                'last_message_at': last_message_at,
+                            })
+                        else:
+                            cursor_updates.append({
+                                'page_id': page_id,
+                                'conversation_id': conversation['id'],
+                                'last_message_id': latest_message.get('id') or last_message_id,
+                                'last_message_at': latest_message_at or last_message_at,
+                            })
+                            cursors[cursor_key] = (
+                                latest_message.get('id') or last_message_id,
+                                latest_message_at or last_message_at,
+                            )
+
+                    if progress_callback and (
+                        total_scanned % 10 == 0
+                        or scanned_for_page == conversation_limit
+                    ):
+                        progress_callback(
+                            page_index + 1, len(pages_to_sync), total_scanned, page_name,
+                        )
                     if not messages:
                         continue
-                    latest_message = messages[0]
                     customer_messages = [
                         msg for msg in messages
                         if (msg.get('from') or {}).get('id') and (msg.get('from') or {}).get('id') != page_id
@@ -1539,12 +2246,18 @@ def fetch_managed_facebook_messages(max_pages=None, max_conversations_per_page=N
 
             logger.info("END sync page %s collected=%d in %.2fs api_calls=%d",
                         page_name, collected_for_page, time.time() - t_page_start, api_call_count)
+            if progress_callback:
+                progress_callback(
+                    page_index + 1, len(pages_to_sync), total_scanned, page_name,
+                )
 
             if api_call_count >= api_call_limit:
                 break
 
         logger.info("END Facebook sync total=%d api_calls=%d time=%.2fs",
                      len(facebook_messages), api_call_count, time.time() - t_sync_start)
+        if checkpoint_updates is not None:
+            checkpoint_updates.extend(cursor_updates)
         return facebook_messages
     except (HTTPError, URLError, ValueError, KeyError) as exc:
         message = str(exc)
@@ -1557,15 +2270,37 @@ def fetch_managed_facebook_messages(max_pages=None, max_conversations_per_page=N
         raise ValueError(f'Facebook API lỗi: {message}')
 
 
+def recover_interrupted_facebook_syncs():
+    if celery is not None:
+        return
+
+    interrupted_jobs = SyncJob.query.filter(
+        SyncJob.status.in_(('queued', 'running')),
+    ).all()
+    if not interrupted_jobs:
+        return
+
+    finished_at = datetime.utcnow()
+    for job in interrupted_jobs:
+        job.status = 'error'
+        job.message = 'Tác vụ bị gián đoạn khi máy chủ khởi động lại. Vui lòng chạy lại đồng bộ Facebook.'
+        job.finished_at = finished_at
+    db.session.commit()
+    logger.warning('Marked %d interrupted Facebook sync job(s) as failed.', len(interrupted_jobs))
+
+
 def init_db():
     with app.app_context():
         db.create_all()
         ensure_organization_columns()
         ensure_user_columns()
         ensure_customer_columns()
+        ensure_sync_job_columns()
         ensure_order_columns()
+        ensure_order_payment_columns()
         ensure_reminder_columns()
         ensure_sales_group_columns()
+        ensure_sales_product_cost_schema()
         clear_configured_hotlines_from_customers()
         default_org_id = default_organization_id()
         admin_username = os.environ.get('CRM_ADMIN_USERNAME', '').strip().lower()
@@ -1601,6 +2336,8 @@ def init_db():
             )
             db.session.add(sample)
             db.session.commit()
+        if os.environ.get('CRM_SKIP_SYNC_RECOVERY') != '1':
+            recover_interrupted_facebook_syncs()
 
 
 def build_zalo_handoff_message(customer):
@@ -1736,33 +2473,167 @@ def is_valid_zalo_group_url(value):
     )
 
 
+def _dashboard_customer_trend(customer_query, period, today):
+    if period == 'day':
+        first_bucket = today - timedelta(days=13)
+        previous_bucket = first_bucket - timedelta(days=1)
+        current_bucket = first_bucket
+    elif period == 'week':
+        current_week = today - timedelta(days=today.weekday())
+        first_bucket = current_week - timedelta(weeks=11)
+        previous_bucket = first_bucket - timedelta(weeks=1)
+        current_bucket = first_bucket
+    elif period == 'month':
+        current_month = today.year * 12 + today.month - 1
+        first_month = current_month - 11
+        first_bucket = datetime(first_month // 12, first_month % 12 + 1, 1).date()
+        previous_month = first_month - 1
+        previous_bucket = datetime(
+            previous_month // 12, previous_month % 12 + 1, 1,
+        ).date()
+        current_bucket = first_bucket
+    else:
+        raise ValueError(f'Unsupported dashboard customer trend period: {period}')
+
+    buckets = []
+    while current_bucket <= today:
+        buckets.append(current_bucket)
+        if period == 'day':
+            current_bucket += timedelta(days=1)
+        elif period == 'week':
+            current_bucket += timedelta(weeks=1)
+        else:
+            next_month = current_bucket.year * 12 + current_bucket.month
+            current_bucket = datetime(
+                next_month // 12, next_month % 12 + 1, 1,
+            ).date()
+
+    dialect = db.engine.dialect.name
+    if dialect == 'postgresql':
+        bucket_expression = func.date_trunc(period, Customer.created_at)
+    elif dialect == 'sqlite':
+        if period == 'week':
+            weekday_offset = (
+                cast(func.strftime('%w', Customer.created_at), Integer) + 6
+            ) % 7
+            week_modifier = literal('-').concat(
+                cast(weekday_offset, String),
+            ).concat(literal(' days'))
+            bucket_expression = func.date(Customer.created_at, week_modifier)
+        else:
+            bucket_format = '%Y-%m-%d' if period == 'day' else '%Y-%m'
+            bucket_expression = func.strftime(bucket_format, Customer.created_at)
+    else:
+        raise RuntimeError(
+            f'Dashboard customer trends are not supported on {dialect}.'
+        )
+
+    start_datetime = datetime.combine(previous_bucket, datetime.min.time())
+    end_datetime = datetime.combine(today + timedelta(days=1), datetime.min.time())
+    grouped_counts = customer_query.with_entities(
+        bucket_expression, func.count(Customer.id),
+    ).filter(
+        Customer.created_at >= start_datetime,
+        Customer.created_at < end_datetime,
+    ).group_by(bucket_expression).all()
+    bucket_formats = {
+        'day': '%Y-%m-%d',
+        'week': '%Y-%m-%d',
+        'month': '%Y-%m',
+    }
+    counts = {}
+    for bucket_value, count in grouped_counts:
+        bucket_date = (
+            bucket_value.date()
+            if isinstance(bucket_value, datetime)
+            else datetime.strptime(bucket_value, bucket_formats[period]).date()
+        )
+        counts[bucket_date] = count
+
+    label_formats = {
+        'day': '%d/%m/%Y',
+        'week': 'Tuần từ %d/%m/%Y',
+        'month': '%m/%Y',
+    }
+    chart_label_formats = {
+        'day': '%d/%m',
+        'week': '%d/%m',
+        'month': '%m/%y',
+    }
+    max_count = max((counts.get(bucket, 0) for bucket in buckets), default=0)
+    previous_count = counts.get(previous_bucket, 0)
+    trend_buckets = []
+    for bucket in buckets:
+        count = counts.get(bucket, 0)
+        delta = count - previous_count
+        if delta > 0:
+            delta_label = f'+{delta:,}'
+            delta_description = f'Tăng {delta:,} khách mới so với kỳ liền trước'
+            delta_class = 'text-success'
+        elif delta < 0:
+            delta_label = f'{delta:,}'
+            delta_description = f'Giảm {abs(delta):,} khách mới so với kỳ liền trước'
+            delta_class = 'text-danger'
+        else:
+            delta_label = '0'
+            delta_description = 'Không đổi so với kỳ liền trước'
+            delta_class = 'text-secondary'
+        trend_buckets.append({
+            'label': bucket.strftime(label_formats[period]),
+            'chart_label': bucket.strftime(chart_label_formats[period]),
+            'count': count,
+            'bar_height': round(count / max_count * 100, 1) if max_count else 0,
+            'delta_label': delta_label,
+            'delta_description': delta_description,
+            'delta_class': delta_class,
+        })
+        previous_count = count
+    return trend_buckets
+
+
 @app.route('/')
 def index():
     if not current_user():
         return render_template('landing.html')
 
     now = datetime.utcnow()
+    customer_trend_period = request.args.get('customer_period', 'day')
+    trend_period_options = {
+        'day': 'Ngày',
+        'week': 'Tuần',
+        'month': 'Tháng',
+    }
+    if customer_trend_period not in trend_period_options:
+        flash('Khoảng thống kê khách hàng không hợp lệ.', 'danger')
+        customer_trend_period = 'day'
+
     month_start = datetime(now.year, now.month, 1)
     customer_query = visible_customer_query()
+    customer_trend_buckets = _dashboard_customer_trend(
+        customer_query, customer_trend_period, now.date(),
+    )
     order_query = Order.query.join(Customer).filter(
         Order.organization_id == active_organization_id(),
         Customer.id.in_(customer_query.with_entities(Customer.id)),
     )
     customer_count = customer_query.count()
     phone_count = customer_query.filter(Customer.phone.isnot(None), Customer.phone != '').count()
+    month_customer_count = customer_query.filter(Customer.created_at >= month_start).count()
     order_count = order_query.count()
+    month_order_count = order_query.filter(Order.created_at >= month_start).count()
     revenue = order_query.with_entities(func.coalesce(func.sum(Order.total_amount), 0)).scalar() or 0
     month_revenue = order_query.with_entities(func.coalesce(func.sum(Order.total_amount), 0)).filter(
         Order.created_at >= month_start,
     ).scalar() or 0
     status_summary = order_query.with_entities(
-        Order.status, func.count(Order.id).label('total'),
+        Order.status,
+        func.count(Order.id).label('total'),
+        func.coalesce(func.sum(Order.total_amount), 0).label('amount'),
     ).group_by(Order.status).order_by(func.count(Order.id).desc()).all()
     source_summary = customer_query.with_entities(
         Customer.source, func.count(Customer.id).label('total'),
     ).group_by(Customer.source).order_by(func.count(Customer.id).desc()).all()
-    recent_customers = customer_query.order_by(Customer.created_at.desc()).limit(7).all()
-    recent_orders = order_query.order_by(Order.created_at.desc()).limit(7).all()
+    recent_customers = customer_query.order_by(Customer.created_at.desc()).limit(10).all()
     reminder_count = 0
     pending_reminders = []
     if 'reminder' in inspect(db.engine).get_table_names():
@@ -1771,10 +2642,425 @@ def index():
         pending_reminders = reminder_query.order_by(Reminder.due_at.is_(None), Reminder.due_at.asc(), Reminder.created_at.desc()).limit(5).all()
     return render_template(
         'dashboard.html', customer_count=customer_count, phone_count=phone_count,
-        order_count=order_count, revenue=revenue, month_revenue=month_revenue,
+        month_customer_count=month_customer_count,
+        customer_trend_period=customer_trend_period,
+        trend_period_options=trend_period_options,
+        customer_trend_buckets=customer_trend_buckets,
+        order_count=order_count, month_order_count=month_order_count,
+        revenue=revenue, month_revenue=month_revenue,
         status_summary=status_summary, source_summary=source_summary,
-        recent_customers=recent_customers, recent_orders=recent_orders,
+        recent_customers=recent_customers,
         reminder_count=reminder_count, pending_reminders=pending_reminders,
+    )
+
+
+@app.route('/reports/customers')
+@login_required
+def customer_statistics():
+    period = request.args.get('period', 'day')
+    period_options = {
+        'day': 'Ngày',
+        'week': 'Tuần',
+        'month': 'Tháng',
+        'year': 'Năm',
+    }
+    if period not in period_options:
+        flash('Khoảng thống kê không hợp lệ.', 'danger')
+        return redirect(url_for('customer_statistics', period='day'))
+
+    today = datetime.utcnow().date()
+    start_value = (request.args.get('start') or '').strip()
+    end_value = (request.args.get('end') or '').strip()
+    if bool(start_value) != bool(end_value):
+        flash('Vui lòng chọn cả ngày bắt đầu và ngày kết thúc.', 'danger')
+        return redirect(url_for('customer_statistics', period=period))
+
+    if start_value:
+        try:
+            start_date = datetime.strptime(start_value, '%Y-%m-%d').date()
+            end_date = datetime.strptime(end_value, '%Y-%m-%d').date()
+        except ValueError:
+            flash('Mốc thời gian không hợp lệ.', 'danger')
+            return redirect(url_for('customer_statistics', period=period))
+        if start_date.strftime('%Y-%m-%d') != start_value or end_date.strftime('%Y-%m-%d') != end_value:
+            flash('Mốc thời gian không hợp lệ.', 'danger')
+            return redirect(url_for('customer_statistics', period=period))
+        if end_date < start_date:
+            flash('Ngày kết thúc phải sau hoặc bằng ngày bắt đầu.', 'danger')
+            return redirect(url_for('customer_statistics', period=period))
+        if end_date > today:
+            flash('Ngày kết thúc không thể sau hôm nay.', 'danger')
+            return redirect(url_for('customer_statistics', period=period))
+    else:
+        if period == 'day':
+            start_date = today - timedelta(days=29)
+        elif period == 'week':
+            current_week_start = today - timedelta(days=today.weekday())
+            start_date = current_week_start - timedelta(weeks=11)
+        elif period == 'month':
+            current_month = today.year * 12 + today.month - 1 - 11
+            start_date = datetime(current_month // 12, current_month % 12 + 1, 1).date()
+        else:
+            start_date = datetime(today.year - 4, 1, 1).date()
+        end_date = today
+        start_value = start_date.strftime('%Y-%m-%d')
+        end_value = end_date.strftime('%Y-%m-%d')
+
+    interval_label = (
+        f'{start_date.strftime("%d/%m/%Y")} - {end_date.strftime("%d/%m/%Y")}'
+    )
+    if period == 'day':
+        first_bucket = start_date
+        last_bucket = end_date
+    elif period == 'week':
+        first_bucket = start_date - timedelta(days=start_date.weekday())
+        last_bucket = end_date - timedelta(days=end_date.weekday())
+    elif period == 'month':
+        first_bucket = datetime(start_date.year, start_date.month, 1).date()
+        last_bucket = datetime(end_date.year, end_date.month, 1).date()
+    else:
+        first_bucket = datetime(start_date.year, 1, 1).date()
+        last_bucket = datetime(end_date.year, 1, 1).date()
+
+    bucket_starts = []
+    bucket_start = first_bucket
+    while bucket_start <= last_bucket:
+        bucket_starts.append(bucket_start)
+        if len(bucket_starts) > 1200:
+            flash(
+                'Khoảng thời gian quá rộng cho mốc thống kê đã chọn. '
+                'Hãy thu hẹp khoảng ngày hoặc chọn mốc dài hơn.',
+                'danger',
+            )
+            return redirect(url_for('customer_statistics', period=period))
+        if period == 'day':
+            bucket_start += timedelta(days=1)
+        elif period == 'week':
+            bucket_start += timedelta(weeks=1)
+        elif period == 'month':
+            next_month = bucket_start.year * 12 + bucket_start.month
+            bucket_start = datetime(
+                next_month // 12,
+                next_month % 12 + 1,
+                1,
+            ).date()
+        else:
+            bucket_start = datetime(bucket_start.year + 1, 1, 1).date()
+
+    start_datetime = datetime.combine(start_date, datetime.min.time())
+    end_datetime = datetime.combine(end_date + timedelta(days=1), datetime.min.time())
+    dialect = db.engine.dialect.name
+    if dialect == 'postgresql':
+        bucket_expression = func.date_trunc(period, Customer.created_at)
+    elif dialect == 'sqlite':
+        if period == 'week':
+            weekday_offset = (
+                cast(func.strftime('%w', Customer.created_at), Integer) + 6
+            ) % 7
+            week_modifier = literal('-').concat(
+                cast(weekday_offset, String),
+            ).concat(literal(' days'))
+            bucket_expression = func.date(Customer.created_at, week_modifier)
+        else:
+            bucket_format = {
+                'day': '%Y-%m-%d',
+                'month': '%Y-%m',
+                'year': '%Y',
+            }[period]
+            bucket_expression = func.strftime(bucket_format, Customer.created_at)
+    else:
+        raise RuntimeError(
+            f'Customer statistics are not supported on {dialect}.'
+        )
+
+    grouped_counts = visible_customer_query().with_entities(
+        bucket_expression,
+        func.count(Customer.id),
+    ).filter(
+        Customer.created_at >= start_datetime,
+        Customer.created_at < end_datetime,
+    ).group_by(bucket_expression).all()
+    bucket_counts = {bucket_start: 0 for bucket_start in bucket_starts}
+    bucket_formats = {
+        'day': '%Y-%m-%d',
+        'week': '%Y-%m-%d',
+        'month': '%Y-%m',
+        'year': '%Y',
+    }
+    for bucket_value, count in grouped_counts:
+        bucket_date = (
+            bucket_value.date()
+            if isinstance(bucket_value, datetime)
+            else datetime.strptime(bucket_value, bucket_formats[period]).date()
+        )
+        if bucket_date in bucket_counts:
+            bucket_counts[bucket_date] = count
+
+    bucket_label_formats = {
+        'day': '%d/%m/%Y',
+        'week': 'Tuần từ %d/%m/%Y',
+        'month': '%m/%Y',
+        'year': '%Y',
+    }
+    max_bucket_count = max(bucket_counts.values(), default=0)
+    buckets = [
+        {
+            'date': bucket_start,
+            'label': bucket_start.strftime(bucket_label_formats[period]),
+            'chart_label': bucket_start.strftime(
+                '%d/%m' if period in {'day', 'week'}
+                else '%m/%y' if period == 'month'
+                else '%Y'
+            ),
+            'count': count,
+            'bar_height': round(count / max_bucket_count * 100, 1) if max_bucket_count else 0,
+        }
+        for bucket_start, count in reversed(list(bucket_counts.items()))
+    ]
+    return render_template(
+        'customer_statistics.html',
+        customer_count=visible_customer_query().count(),
+        period=period,
+        period_label=period_options[period],
+        period_options=period_options,
+        interval_label=interval_label,
+        start_value=start_value,
+        end_value=end_value,
+        period_customer_count=sum(bucket_counts.values()),
+        buckets=buckets,
+    )
+
+
+@app.route('/reports/customers/phones')
+@login_required
+def customer_phone_statistics():
+    phone_query = visible_customer_query().filter(
+        Customer.phone.isnot(None),
+        Customer.phone != '',
+    )
+    page_key = func.coalesce(func.nullif(func.trim(Customer.page_name), ''), '')
+    page_rows = phone_query.with_entities(
+        page_key,
+        func.count(Customer.id),
+    ).group_by(page_key).order_by(
+        func.count(Customer.id).desc(),
+        page_key.asc(),
+    ).all()
+    max_page_count = max((row[1] for row in page_rows), default=0)
+    page_statistics = [
+        {
+            'value': value or '',
+            'label': value or 'Chưa gắn Page',
+            'count': count,
+            'bar_height': round(count / max_page_count * 100, 1) if max_page_count else 0,
+        }
+        for value, count in page_rows
+    ]
+
+    sales_rows = phone_query.with_entities(
+        Customer.assigned_user_id,
+        func.count(Customer.id),
+    ).group_by(Customer.assigned_user_id).order_by(
+        func.count(Customer.id).desc(),
+        Customer.assigned_user_id.asc(),
+    ).all()
+    sales_ids = [user_id for user_id, _ in sales_rows if user_id is not None]
+    sales_user_names = dict(
+        visible_user_query().filter(User.id.in_(sales_ids)).with_entities(
+            User.id, User.username,
+        ).all()
+    ) if sales_ids else {}
+    max_sales_count = max((row[1] for row in sales_rows), default=0)
+    sales_statistics = [
+        {
+            'value': str(user_id) if user_id is not None else '',
+            'label': (
+                sales_user_names.get(user_id, 'Tài khoản không khả dụng')
+                if user_id is not None else 'Chưa phân công'
+            ),
+            'count': count,
+            'bar_height': round(count / max_sales_count * 100, 1) if max_sales_count else 0,
+        }
+        for user_id, count in sales_rows
+    ]
+
+    page_selected = 'page_name' in request.args
+    sales_selected = 'sales_user_id' in request.args
+    if page_selected and sales_selected:
+        flash('Vui lòng chọn Page hoặc Sales để xem chi tiết.', 'danger')
+        return redirect(url_for('customer_phone_statistics'))
+
+    selected_dimension = None
+    selected_filter_value = None
+    selected_group_label = None
+    detail_query = None
+    if page_selected:
+        selected_dimension = 'page'
+        selected_filter_value = request.args.get('page_name', '')
+        selected_group_label = selected_filter_value or 'Chưa gắn Page'
+        detail_query = phone_query.filter(page_key == selected_filter_value)
+    elif sales_selected:
+        selected_dimension = 'sales'
+        selected_filter_value = request.args.get('sales_user_id', '')
+        if selected_filter_value:
+            try:
+                sales_user_id = int(selected_filter_value)
+            except ValueError:
+                flash('Tài khoản Sales không hợp lệ.', 'danger')
+                return redirect(url_for('customer_phone_statistics'))
+            if sales_user_id < 1:
+                flash('Tài khoản Sales không hợp lệ.', 'danger')
+                return redirect(url_for('customer_phone_statistics'))
+            detail_query = phone_query.filter(Customer.assigned_user_id == sales_user_id)
+            selected_group_label = sales_user_names.get(
+                sales_user_id,
+                'Tài khoản không khả dụng',
+            )
+        else:
+            detail_query = phone_query.filter(Customer.assigned_user_id.is_(None))
+            selected_group_label = 'Chưa phân công'
+
+    customer_pagination = None
+    previous_page_url = None
+    next_page_url = None
+    if detail_query is not None:
+        customers_page = max(request.args.get('customers_page', 1, type=int), 1)
+        customer_pagination = detail_query.options(
+            selectinload(Customer.assigned_user),
+        ).order_by(
+            Customer.created_at.desc(),
+            Customer.id.desc(),
+        ).paginate(page=customers_page, per_page=50, error_out=False)
+        page_args = {}
+        if selected_dimension == 'page':
+            page_args['page_name'] = selected_filter_value
+        else:
+            page_args['sales_user_id'] = selected_filter_value
+        if customer_pagination.has_prev:
+            page_args['customers_page'] = customer_pagination.prev_num
+            previous_page_url = url_for('customer_phone_statistics', **page_args)
+        if customer_pagination.has_next:
+            page_args['customers_page'] = customer_pagination.next_num
+            next_page_url = url_for('customer_phone_statistics', **page_args)
+
+    return render_template(
+        'customer_phone_statistics.html',
+        phone_customer_count=phone_query.count(),
+        page_statistics=page_statistics,
+        sales_statistics=sales_statistics,
+        selected_dimension=selected_dimension,
+        selected_filter_value=selected_filter_value,
+        selected_group_label=selected_group_label,
+        customer_pagination=customer_pagination,
+        previous_page_url=previous_page_url,
+        next_page_url=next_page_url,
+    )
+
+
+@app.route('/reports/customers/locations')
+@login_required
+def customer_location_statistics():
+    today = datetime.utcnow().date()
+    start_value = (request.args.get('start') or '').strip()
+    end_value = (request.args.get('end') or '').strip()
+    if bool(start_value) != bool(end_value):
+        flash('Vui lòng chọn cả ngày bắt đầu và ngày kết thúc.', 'danger')
+        return redirect(url_for('customer_location_statistics'))
+
+    if start_value:
+        try:
+            start_date = datetime.strptime(start_value, '%Y-%m-%d').date()
+            end_date = datetime.strptime(end_value, '%Y-%m-%d').date()
+        except ValueError:
+            flash('Mốc thời gian không hợp lệ.', 'danger')
+            return redirect(url_for('customer_location_statistics'))
+        if start_date.strftime('%Y-%m-%d') != start_value or end_date.strftime('%Y-%m-%d') != end_value:
+            flash('Mốc thời gian không hợp lệ.', 'danger')
+            return redirect(url_for('customer_location_statistics'))
+        if end_date < start_date:
+            flash('Ngày kết thúc phải sau hoặc bằng ngày bắt đầu.', 'danger')
+            return redirect(url_for('customer_location_statistics'))
+        if end_date > today:
+            flash('Ngày kết thúc không thể sau hôm nay.', 'danger')
+            return redirect(url_for('customer_location_statistics'))
+    else:
+        start_date = datetime(today.year, today.month, 1).date()
+        end_date = today
+        start_value = start_date.strftime('%Y-%m-%d')
+        end_value = end_date.strftime('%Y-%m-%d')
+
+    start_datetime = datetime.combine(start_date, datetime.min.time())
+    end_datetime = datetime.combine(end_date + timedelta(days=1), datetime.min.time())
+    date_filter = (
+        Customer.created_at >= start_datetime,
+        Customer.created_at < end_datetime,
+    )
+    location_key = func.coalesce(func.nullif(func.trim(Customer.location), ''), '')
+    location_query = visible_customer_query().filter(*date_filter)
+    location_rows = location_query.with_entities(
+        location_key,
+        func.count(Customer.id),
+    ).group_by(location_key).order_by(
+        func.count(Customer.id).desc(),
+        location_key.asc(),
+    ).all()
+    max_location_count = max((row[1] for row in location_rows), default=0)
+    location_statistics = [
+        {
+            'value': value or '',
+            'label': value or 'Chưa cập nhật nơi ở',
+            'count': count,
+            'bar_height': (
+                round(count / max_location_count * 100, 1)
+                if max_location_count else 0
+            ),
+        }
+        for value, count in location_rows
+    ]
+
+    location_selected = 'location' in request.args
+    selected_location = request.args.get('location', '')
+    customer_pagination = None
+    previous_page_url = None
+    next_page_url = None
+    if location_selected:
+        detail_query = location_query.filter(location_key == selected_location)
+        customers_page = max(request.args.get('customers_page', 1, type=int), 1)
+        customer_pagination = detail_query.options(
+            selectinload(Customer.assigned_user),
+        ).order_by(
+            Customer.created_at.desc(),
+            Customer.id.desc(),
+        ).paginate(page=customers_page, per_page=50, error_out=False)
+        page_args = {
+            'location': selected_location,
+            'start': start_value,
+            'end': end_value,
+        }
+        if customer_pagination.has_prev:
+            page_args['customers_page'] = customer_pagination.prev_num
+            previous_page_url = url_for('customer_location_statistics', **page_args)
+        if customer_pagination.has_next:
+            page_args['customers_page'] = customer_pagination.next_num
+            next_page_url = url_for('customer_location_statistics', **page_args)
+
+    return render_template(
+        'customer_location_statistics.html',
+        customer_count=location_query.count(),
+        location_statistics=location_statistics,
+        start_value=start_value,
+        end_value=end_value,
+        interval_label=(
+            f'{start_date.strftime("%d/%m/%Y")} - {end_date.strftime("%d/%m/%Y")}'
+        ),
+        location_selected=location_selected,
+        selected_location=selected_location,
+        selected_location_label=(
+            selected_location or 'Chưa cập nhật nơi ở'
+        ),
+        customer_pagination=customer_pagination,
+        previous_page_url=previous_page_url,
+        next_page_url=next_page_url,
     )
 
 
@@ -1816,9 +3102,10 @@ def customers():
         sort = 'newest'
     sync_job_id = request.args.get('sync_job', '')
     base_query = visible_customer_query()
+    customer_query = base_query
 
     if q:
-        items = base_query.filter(
+        customer_query = customer_query.filter(
             db.or_(
                 Customer.name.contains(q),
                 Customer.phone.contains(q),
@@ -1826,9 +3113,15 @@ def customers():
                 Customer.email.contains(q),
                 Customer.tags.contains(q),
             )
-        ).order_by(*customer_sort_order(sort)).all()
-    else:
-        items = base_query.order_by(*customer_sort_order(sort)).all()
+        )
+
+    page = max(request.args.get('page', 1, type=int), 1)
+    pagination = customer_query.order_by(*customer_sort_order(sort)).paginate(
+        page=page, per_page=50, error_out=False,
+    )
+    facebook_customer_count = customer_query.filter(
+        Customer.source == 'facebook',
+    ).count()
 
     customer_stats = base_query.with_entities(
         Customer.source,
@@ -1842,8 +3135,9 @@ def customers():
         func.count(Customer.id).desc(), Customer.source.asc(), Customer.page_name.asc(),
     ).all()
     return render_template(
-        'customers.html', customers=items, customer_stats=customer_stats,
-        q=q, sync_job_id=sync_job_id, sort=sort,
+        'customers.html', customers=pagination.items, pagination=pagination,
+        customer_count=pagination.total, facebook_customer_count=facebook_customer_count,
+        customer_stats=customer_stats, q=q, sync_job_id=sync_job_id, sort=sort,
         sales_groups=SalesGroup.query.filter_by(
             organization_id=active_organization_id(),
         ).order_by(SalesGroup.name).all(),
@@ -1929,6 +3223,7 @@ def ensure_order_columns():
         'commission_override_by': 'INTEGER',
         'commission_override_at': 'DATETIME',
         'points_awarded': 'INTEGER DEFAULT 0',
+        'production_sent_at': 'TIMESTAMP' if db.engine.dialect.name == 'postgresql' else 'DATETIME',
     }
     for column_name, column_type in new_columns.items():
         if column_name not in columns:
@@ -1945,15 +3240,102 @@ def ensure_order_columns():
     db.session.commit()
 
 
+def ensure_order_payment_columns():
+    if 'order_payment' not in inspect(db.engine).get_table_names():
+        return
+    columns = {column['name'] for column in inspect(db.engine).get_columns('order_payment')}
+    if 'installment' not in columns:
+        db.session.execute(text(
+            "ALTER TABLE order_payment ADD COLUMN installment VARCHAR(20) NOT NULL DEFAULT 'full'"
+        ))
+        db.session.commit()
+
+
+def ensure_sales_product_cost_schema():
+    inspector = inspect(db.engine)
+    if 'sales_product_cost' not in inspector.get_table_names():
+        return
+
+    columns = {column['name']: column for column in inspector.get_columns('sales_product_cost')}
+    missing_columns = {
+        'employee_code': 'VARCHAR(120)',
+        'unit': 'VARCHAR(50)',
+    }
+    missing_columns = {
+        name: column_type
+        for name, column_type in missing_columns.items()
+        if name not in columns
+    }
+    if missing_columns:
+        row_count = db.session.execute(
+            text('SELECT count(*) FROM sales_product_cost')
+        ).scalar()
+        if row_count:
+            raise RuntimeError(
+                'sales_product_cost contains legacy rows and needs a reviewed migration '
+                'before commission settings can start.'
+            )
+        if db.engine.dialect.name == 'postgresql':
+            for name, column_type in missing_columns.items():
+                db.session.execute(text(
+                    f'ALTER TABLE sales_product_cost ADD COLUMN {name} {column_type}'
+                ))
+            if 'sales_user_id' in columns and not columns['sales_user_id']['nullable']:
+                db.session.execute(text(
+                    'ALTER TABLE sales_product_cost ALTER COLUMN sales_user_id DROP NOT NULL'
+                ))
+            for name in missing_columns:
+                db.session.execute(text(
+                    f'ALTER TABLE sales_product_cost ALTER COLUMN {name} SET NOT NULL'
+                ))
+            db.session.commit()
+        elif db.engine.dialect.name == 'sqlite':
+            db.session.execute(text('DROP TABLE sales_product_cost'))
+            db.session.commit()
+            db.metadata.create_all(bind=db.engine, tables=[SalesProductCost.__table__])
+        else:
+            raise RuntimeError(
+                'Automatic migration for the legacy sales_product_cost schema '
+                f'is not supported on {db.engine.dialect.name}.'
+            )
+
+    if db.engine.dialect.name == 'postgresql':
+        unique_constraints = {
+            constraint['name']
+            for constraint in inspect(db.engine).get_unique_constraints('sales_product_cost')
+        }
+        constraint_name = 'uq_sales_product_cost_employee_product_unit'
+        if constraint_name not in unique_constraints:
+            db.session.execute(text(
+                'ALTER TABLE sales_product_cost ADD CONSTRAINT '
+                'uq_sales_product_cost_employee_product_unit '
+                'UNIQUE (organization_id, employee_code, product_code, unit)'
+            ))
+        index_names = {
+            index['name'] for index in inspect(db.engine).get_indexes('sales_product_cost')
+        }
+        if 'ix_sales_product_cost_employee_code' not in index_names:
+            db.session.execute(text(
+                'CREATE INDEX ix_sales_product_cost_employee_code '
+                'ON sales_product_cost (employee_code)'
+            ))
+        db.session.commit()
+
+
 def normalize_commission_unit(value):
     normalized = unicodedata.normalize('NFKD', (value or '').strip().casefold())
     normalized = ''.join(char for char in normalized if not unicodedata.combining(char))
     normalized = normalized.replace('đ', 'd')
-    if normalized in {'lon', 'can', 'hop'}:
+    normalized = re.sub(r'\s+', ' ', normalized).strip()
+    if re.match(r'^(lon|can|hop)(?:\s|$)', normalized):
         return 'lon'
-    if normalized in {'thung', 'thung ', 'case'}:
+    if re.match(r'^(thung|case)(?:\s|$)', normalized):
         return 'thùng'
-    return ''
+    if normalized in {'l', 'lit', 'litre', 'liter'}:
+        return 'lít'
+    if normalized in {'kilogram', 'kilograms'}:
+        return 'kg'
+    return normalized
 
 
 def normalize_commission_header(value):
@@ -2170,6 +3552,97 @@ def backfill_missing_commission_snapshots(organization_id, user_id=None):
             item.cost_price_snapshot = lookup.get(key)
 
 
+def calculate_order_commission_breakdown(
+    order,
+    cost_price_overrides=None,
+    cost_price_units=None,
+):
+    cost_price_overrides = cost_price_overrides or {}
+    cost_price_units = cost_price_units or {}
+    if not order.items:
+        return {
+            'commission': None,
+            'missing_items': 1,
+            'lines': [],
+            'subtotal': 0,
+            'discount': 0,
+            'net_revenue': 0,
+            'total_cost': None,
+        }
+
+    subtotal = sum(max(item.quantity, 0) * max(item.unit_price, 0) for item in order.items)
+    discount = min(max(order.discount_amount or 0, 0), subtotal)
+    commission = 0
+    missing_items = 0
+    net_revenue_total = 0
+    total_cost = 0
+    lines = []
+    for item in order.items:
+        quantity = max(item.quantity, 0)
+        unit_price = max(item.unit_price, 0)
+        gross = quantity * unit_price
+        allocated_discount = discount * gross / subtotal if subtotal > 0 else 0
+        net_revenue = max(gross - allocated_discount, 0)
+        item_id = getattr(item, 'id', None)
+        cost_price = (
+            cost_price_overrides[item_id]
+            if item_id in cost_price_overrides
+            else item.cost_price_snapshot
+        )
+        cost_total = None
+        line_commission = None
+        if cost_price is None:
+            missing_items += 1
+        else:
+            cost_total = quantity * max(cost_price, 0)
+            line_commission = max(net_revenue - cost_total, 0)
+            commission += line_commission
+            total_cost += cost_total
+        net_revenue_total += net_revenue
+        lines.append({
+            'item': item,
+            'quantity': quantity,
+            'unit_price': unit_price,
+            'gross_revenue': gross,
+            'allocated_discount': allocated_discount,
+            'net_revenue': net_revenue,
+            'cost_price': cost_price,
+            'cost_price_unit': (
+                cost_price_units.get(item_id) or getattr(item, 'unit', '') or ''
+            ),
+            'cost_total': cost_total,
+            'commission': line_commission,
+        })
+
+    if subtotal <= 0:
+        return {
+            'commission': None,
+            'missing_items': len(order.items),
+            'lines': lines,
+            'subtotal': subtotal,
+            'discount': discount,
+            'net_revenue': net_revenue_total,
+            'total_cost': total_cost if not missing_items else None,
+        }
+    return {
+        'commission': None if missing_items else round(commission),
+        'missing_items': missing_items,
+        'lines': lines,
+        'subtotal': subtotal,
+        'discount': discount,
+        'net_revenue': net_revenue_total,
+        'total_cost': total_cost if not missing_items else None,
+    }
+
+
+def calculate_order_commission_amount(order):
+    calculation = calculate_order_commission_breakdown(order)
+    return {
+        'commission': calculation['commission'],
+        'missing_items': calculation['missing_items'],
+    }
+
+
 def order_commission_summary(order):
     if order.status != 'Hoàn tất':
         return {'status': 'not_completed', 'commission': None, 'missing_items': 0}
@@ -2183,31 +3656,430 @@ def order_commission_summary(order):
             'commission': order.commission_override,
             'missing_items': 0,
         }
-    if not order.items:
-        return {'status': 'missing_cost', 'commission': None, 'missing_items': 1}
-
-    subtotal = sum(max(item.quantity, 0) * max(item.unit_price, 0) for item in order.items)
-    if subtotal <= 0:
-        return {'status': 'missing_cost', 'commission': None, 'missing_items': len(order.items)}
-    discount = min(max(order.discount_amount or 0, 0), subtotal)
-    commission = 0
-    missing_items = 0
-    for item in order.items:
-        if item.cost_price_snapshot is None:
-            missing_items += 1
-            continue
-        gross = max(item.quantity, 0) * max(item.unit_price, 0)
-        allocated_discount = discount * gross / subtotal
-        net_revenue = max(gross - allocated_discount, 0)
-        cost_total = max(item.quantity, 0) * max(item.cost_price_snapshot, 0)
-        commission += max(net_revenue - cost_total, 0)
-    if missing_items:
+    calculation = calculate_order_commission_amount(order)
+    if calculation['commission'] is None:
         return {
             'status': 'missing_cost',
             'commission': None,
-            'missing_items': missing_items,
+            'missing_items': calculation['missing_items'],
         }
-    return {'status': 'calculated', 'commission': round(commission), 'missing_items': 0}
+    return {'status': 'calculated', **calculation}
+
+
+def parse_commission_amount(value):
+    normalized = re.sub(r'[^0-9.,+-]', '', (value or '').strip())
+    if not normalized or normalized.startswith('-'):
+        return None
+
+    last_separator = max(normalized.rfind('.'), normalized.rfind(','))
+    if last_separator < 0:
+        integer_part, decimal_part = normalized, ''
+    else:
+        separator = normalized[last_separator]
+        other_separator = ',' if separator == '.' else '.'
+        integer_text = normalized[:last_separator]
+        decimal_part = normalized[last_separator + 1:]
+        if other_separator in integer_text:
+            integer_part = integer_text.replace(other_separator, '').replace(separator, '')
+        elif integer_text.count(separator) > 0:
+            groups = integer_text.split(separator)
+            if all(len(group) == 3 for group in groups[1:]) and len(decimal_part) == 3:
+                integer_part = ''.join(groups) + decimal_part
+                decimal_part = ''
+            else:
+                integer_part = ''.join(groups)
+        elif len(decimal_part) == 3:
+            integer_part = integer_text + decimal_part
+            decimal_part = ''
+        else:
+            integer_part = integer_text
+
+    try:
+        parsed = float(integer_part + ('.' + decimal_part if decimal_part else ''))
+    except ValueError:
+        return None
+    return parsed if math.isfinite(parsed) and parsed >= 0 else None
+
+
+def parse_commission_quantity(value):
+    normalized = re.sub(r'[^0-9.,+-]', '', (value or '').strip())
+    if not normalized or normalized.startswith('-'):
+        return None
+    if ',' in normalized or '.' in normalized:
+        separator = max(normalized.rfind('.'), normalized.rfind(','))
+        integer_part = re.sub(r'[.,]', '', normalized[:separator])
+        decimal_part = normalized[separator + 1:]
+        normalized = integer_part + ('.' + decimal_part if decimal_part else '')
+    try:
+        parsed = float(normalized)
+    except ValueError:
+        return None
+    return parsed if math.isfinite(parsed) and parsed > 0 else None
+
+
+def _commission_image_cell_text(image, box):
+    left, top, right, bottom = box
+    crop = ImageOps.autocontrast(
+        image.crop((left + 2, top + 2, right - 2, bottom - 2)),
+    )
+    if crop.width < 1 or crop.height < 1:
+        return ''
+    scale = max(2, min(5, 120 // crop.height))
+    crop = crop.resize(
+        (crop.width * scale, crop.height * scale),
+        Image.Resampling.LANCZOS,
+    )
+    crop = ImageOps.expand(crop, border=4, fill=255)
+    return pytesseract.image_to_string(
+        crop,
+        lang='vie+eng',
+        config='--psm 7',
+    ).strip()
+
+
+def _commission_image_horizontal_rules(image):
+    width, height = image.size
+    dark_threshold = 145
+    rules = []
+    for y in range(height):
+        histogram = image.crop((0, y, width, y + 1)).histogram()
+        if sum(histogram[:dark_threshold]) >= width * 0.65:
+            rules.append(y)
+    groups = []
+    for y in rules:
+        if not groups or y > groups[-1][-1] + 2:
+            groups.append([y])
+        else:
+            groups[-1].append(y)
+    return [round(sum(group) / len(group)) for group in groups]
+
+
+def _commission_image_vertical_rules(image, top, bottom):
+    width = image.width
+    height = bottom - top
+    dark_threshold = 145
+    rule_positions = []
+    pixels = image.load()
+    for x in range(width):
+        longest_run = 0
+        current_run = 0
+        for y in range(top, bottom):
+            left = max(0, x - 1)
+            right = min(width - 1, x + 1)
+            if any(pixels[column, y] < dark_threshold for column in range(left, right + 1)):
+                current_run += 1
+                longest_run = max(longest_run, current_run)
+            else:
+                current_run = 0
+        if longest_run >= height * 0.65:
+            rule_positions.append(x)
+    groups = []
+    for x in rule_positions:
+        if not groups or x > groups[-1][-1] + 2:
+            groups.append([x])
+        else:
+            groups[-1].append(x)
+    return [round(sum(group) / len(group)) for group in groups]
+
+
+def read_commission_cost_image(image_file):
+    image_bytes = image_file.read()
+    if not image_bytes:
+        raise ValueError('Hãy chọn ảnh đơn giá vốn cần đọc.')
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as uploaded_image:
+            image_format = uploaded_image.format
+            width, height = uploaded_image.size
+            uploaded_image.verify()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as error:
+        raise ValueError('Tệp tải lên không phải ảnh hợp lệ hoặc ảnh bị lỗi.') from error
+    if image_format not in {'JPEG', 'PNG', 'WEBP'}:
+        raise ValueError('Chỉ hỗ trợ ảnh JPG, PNG hoặc WebP.')
+    if width * height > 20_000_000:
+        raise ValueError('Ảnh quá lớn. Vui lòng giảm kích thước ảnh xuống dưới 20 megapixel.')
+
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as uploaded_image:
+            image = ImageOps.autocontrast(uploaded_image.convert('L'))
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as error:
+        raise ValueError('Không thể xử lý ảnh đã tải lên.') from error
+
+    if max(image.size) > 3000:
+        image.thumbnail((3000, 3000), Image.Resampling.LANCZOS)
+
+    horizontal_rules = _commission_image_horizontal_rules(image)
+    min_band_height = max(24, int(image.height * 0.035))
+    max_band_height = min(240, int(image.height * 0.45))
+    table_candidates = []
+    for start_index in range(len(horizontal_rules) - 2):
+        top = horizontal_rules[start_index]
+        bottom = horizontal_rules[start_index + 2]
+        if not min_band_height <= bottom - top <= max_band_height:
+            continue
+        columns = _commission_image_vertical_rules(image, top, bottom)
+        if len(columns) >= 4:
+            table_candidates.append((len(columns), top, start_index, columns))
+    if not table_candidates:
+        raise ValueError(
+            'Không nhận diện được bảng sản phẩm. Hãy tải ảnh rõ nét, chụp thẳng và có đường kẻ bảng.'
+        )
+
+    table_candidates.sort(key=lambda row: (-row[0], row[1]))
+    _, table_top, header_index, columns = table_candidates[0]
+    header_bottom = horizontal_rules[header_index + 1]
+    headers = [
+        normalize_commission_header(_commission_image_cell_text(
+            image,
+            (columns[index], table_top, columns[index + 1], header_bottom),
+        ))
+        for index in range(len(columns) - 1)
+    ]
+
+    def find_header(predicate):
+        return next(
+            (index for index, header in enumerate(headers) if predicate(header)),
+            None,
+        )
+
+    product_column = find_header(
+        lambda value: 'ten_hang' in value or 'san_pham' in value or 'product' in value
+    )
+    unit_column = find_header(
+        lambda value: value == 'dvt' or 'don_vi_tinh' in value
+    )
+    price_column = find_header(
+        lambda value: 'don_gia' in value or 'gia_von' in value or 'gia_nhap' in value
+    )
+    code_column = find_header(
+        lambda value: 'ma_hang' in value or 'ma_san_pham' in value or value == 'code'
+    )
+    quantity_column = find_header(
+        lambda value: value == 'sl' or 'so_luong' in value or 'quantity' in value
+    )
+    total_column = find_header(
+        lambda value: 'thanh_tien' in value or 'tong_gia' in value or 'tong_tien' in value
+    )
+    if product_column is None or unit_column is None or price_column is None:
+        raise ValueError(
+            'Không nhận diện được cột tên hàng, đơn vị tính hoặc đơn giá trên ảnh.'
+        )
+
+    rows = []
+    footer_start_index = len(horizontal_rules) - 1
+    for row_index in range(header_index + 1, len(horizontal_rules) - 1):
+        top = horizontal_rules[row_index]
+        bottom = horizontal_rules[row_index + 1]
+        if bottom - top > max(80, image.height * 0.15):
+            footer_start_index = row_index
+            break
+        vertical_rules = _commission_image_vertical_rules(image, top, bottom)
+        if sum(
+            any(abs(rule - expected) <= 3 for rule in vertical_rules)
+            for expected in columns
+        ) < len(columns) - 1:
+            footer_start_index = row_index
+            break
+
+        def cell_text(column_index):
+            if column_index is None:
+                return ''
+            return _commission_image_cell_text(
+                image,
+                (
+                    columns[column_index],
+                    top,
+                    columns[column_index + 1],
+                    bottom,
+                ),
+            )
+
+        product_name = cell_text(product_column)
+        unit = cell_text(unit_column)
+        unit_price = parse_commission_amount(cell_text(price_column))
+        quantity = (
+            parse_commission_quantity(cell_text(quantity_column))
+            if quantity_column is not None else None
+        )
+        line_total = (
+            parse_commission_amount(cell_text(total_column))
+            if total_column is not None else None
+        )
+        product_code = cell_text(code_column)
+        if not product_name or (unit_price is None and line_total is None):
+            continue
+        if unit_price is None and line_total is not None and quantity:
+            unit_price = line_total / quantity
+        if unit_price is None:
+            continue
+        if not quantity:
+            quantity = (
+                line_total / unit_price
+                if line_total is not None and unit_price > 0 else 1
+            )
+        if line_total is None:
+            line_total = unit_price * quantity
+        rows.append({
+            'product_code': product_code,
+            'product_name': product_name,
+            'unit': unit,
+            'quantity': quantity,
+            'unit_price': unit_price,
+            'line_total': line_total,
+            'cost_price': unit_price,
+            'discount_allocated': 0,
+        })
+
+    if not rows:
+        raise ValueError(
+            'Ảnh có bảng nhưng chưa đọc được dòng sản phẩm và đơn giá. Hãy dùng ảnh rõ hơn hoặc nhập giá vốn thủ công.'
+        )
+
+    footer_text = []
+    for row_index in range(
+        footer_start_index,
+        min(len(horizontal_rules) - 1, footer_start_index + 6),
+    ):
+        top = horizontal_rules[row_index]
+        bottom = horizontal_rules[row_index + 1]
+        if bottom - top > max(100, image.height * 0.18):
+            break
+        footer_text.append(_commission_image_cell_text(
+            image,
+            (columns[0], top, columns[-1], bottom),
+        ))
+    discount_amount = 0
+    vat_label = ''
+    for line in footer_text:
+        normalized_line = normalize_commission_header(line)
+        amounts = re.findall(r'(?<!\d)\d[\d.,]*', line)
+        if (
+            discount_amount == 0
+            and amounts
+            and ('chiet_khau' in normalized_line or 'giam_tru' in normalized_line)
+        ):
+            discount_amount = parse_commission_amount(amounts[-1]) or 0
+        if not vat_label and (
+            'thue_gtgt' in normalized_line or 'vat' in normalized_line
+        ):
+            rate_match = re.search(r'(\d+(?:[.,]\d+)?)\s*%', line)
+            vat_label = f'Thuế GTGT {rate_match.group(1)}%' if rate_match else 'Có dòng thuế GTGT'
+
+    subtotal = sum(row['line_total'] for row in rows)
+    allocated_discount = min(discount_amount, subtotal)
+    if subtotal > 0 and allocated_discount > 0:
+        for row in rows:
+            row_discount = allocated_discount * row['line_total'] / subtotal
+            row['discount_allocated'] = round(row_discount)
+            row['cost_price'] = round(max(
+                row['unit_price'] - row_discount / row['quantity'],
+                0,
+            ))
+    return {
+        'rows': rows,
+        'discount_amount': allocated_discount,
+        'vat_label': vat_label,
+    }
+
+
+def match_commission_cost_rows(order_items, cost_rows):
+    candidates_by_item = {}
+    for item in order_items:
+        item_code_tokens = set(filter(
+            None,
+            normalize_commission_header(item.product_code or '').split('_'),
+        ))
+        item_name = normalize_commission_header(item.product_name or '')
+        item_tokens = set(item_name.split('_')) | item_code_tokens
+        item_match_text = ' '.join(sorted(item_tokens))
+        item_unit = normalize_commission_unit(item.unit or '')
+        candidates = []
+        for row_index, row in enumerate(cost_rows):
+            row_code = set(filter(
+                None,
+                normalize_commission_header(row['product_code'] or '').split('_'),
+            ))
+            row_name = normalize_commission_header(row['product_name'] or '')
+            row_tokens = set(row_name.split('_')) | row_code
+            row_match_text = ' '.join(sorted(row_tokens))
+            row_unit = normalize_commission_unit(row['unit'] or '')
+            code_match = bool(
+                item_code_tokens and item_code_tokens.issubset(row_tokens)
+            )
+            token_similarity = (
+                len(item_tokens & row_tokens)
+                / max(len(item_tokens), len(row_tokens), 1)
+            )
+            text_similarity = SequenceMatcher(
+                None,
+                item_match_text,
+                row_match_text,
+            ).ratio()
+            score = min(
+                1.0,
+                0.75 * token_similarity
+                + 0.25 * text_similarity
+                + (0.05 if code_match else 0),
+            )
+            if score >= 0.62:
+                candidates.append({
+                    'row_index': row_index,
+                    'row': row,
+                    'score': score,
+                    'unit_match': bool(item_unit and row_unit and item_unit == row_unit),
+                })
+
+        exact_unit_candidates = [
+            candidate for candidate in candidates if candidate['unit_match']
+        ]
+        if exact_unit_candidates:
+            candidates = exact_unit_candidates
+        candidates.sort(key=lambda candidate: candidate['score'], reverse=True)
+        if (
+            candidates
+            and (
+                len(candidates) == 1
+                or candidates[0]['score'] - candidates[1]['score'] >= 0.08
+            )
+        ):
+            candidates_by_item[item.id] = candidates[0]
+
+    item_candidates_by_row = {}
+    for item_id, candidate in candidates_by_item.items():
+        item_candidates_by_row.setdefault(candidate['row_index'], []).append(
+            (item_id, candidate)
+        )
+
+    matches = {item.id: None for item in order_items}
+    for row_candidates in item_candidates_by_row.values():
+        row_candidates.sort(key=lambda pair: pair[1]['score'], reverse=True)
+        if (
+            len(row_candidates) == 1
+            or row_candidates[0][1]['score'] - row_candidates[1][1]['score'] >= 0.08
+        ):
+            item_id, candidate = row_candidates[0]
+            matches[item_id] = candidate['row']
+    return matches
+
+
+def commission_order_items_fingerprint(order):
+    item_data = [
+        [
+            item.id,
+            item.product_code or '',
+            item.product_name,
+            item.unit or '',
+            format(item.quantity, '.12g'),
+            format(item.unit_price, '.12g'),
+            (
+                None if item.cost_price_snapshot is None
+                else format(item.cost_price_snapshot, '.12g')
+            ),
+        ]
+        for item in order.items
+    ]
+    return hashlib.sha256(
+        json.dumps(item_data, ensure_ascii=True, separators=(',', ':')).encode('utf-8')
+    ).hexdigest()
 
 
 def update_customer_points(customer_id):
@@ -2349,6 +4221,51 @@ def orders():
     return render_template('orders.html', orders=order_items, statuses=statuses, status=status, q=q)
 
 
+ORDER_STATUSES = ('Mới', 'Đang xử lý', 'Đang giao', 'Hoàn tất', 'Đã hủy', 'Đã gửi sản xuất')
+
+
+def parse_order_number(value, label):
+    try:
+        number = float(value or 0)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f'{label} phải là số hợp lệ.') from error
+    if not math.isfinite(number) or number < 0:
+        raise ValueError(f'{label} phải là số không âm hợp lệ.')
+    return number
+
+
+def parse_order_items(form):
+    fields = (
+        form.getlist('product_code'),
+        form.getlist('product_name'),
+        form.getlist('unit'),
+        form.getlist('quantity'),
+        form.getlist('unit_price'),
+    )
+    if len({len(values) for values in fields}) != 1:
+        raise ValueError('Thông tin sản phẩm không đầy đủ. Vui lòng tải lại biểu mẫu.')
+
+    items = []
+    for code, name, unit, quantity, unit_price in zip(*fields):
+        code = code.strip()
+        name = name.strip()
+        unit = unit.strip()
+        if not name:
+            continue
+        if len(code) > 100 or len(name) > 300 or len(unit) > 50:
+            raise ValueError('Mã hàng, tên sản phẩm hoặc đơn vị tính quá dài.')
+        items.append(OrderItem(
+            product_code=code,
+            product_name=name,
+            unit=unit,
+            quantity=parse_order_number(quantity, 'Số lượng'),
+            unit_price=parse_order_number(unit_price, 'Đơn giá'),
+        ))
+    if not items:
+        raise ValueError('Hãy nhập ít nhất một sản phẩm.')
+    return items
+
+
 @app.route('/orders/create/<int:customer_id>', methods=['GET', 'POST'])
 def create_order(customer_id):
     customer = get_visible_customer(customer_id)
@@ -2380,7 +4297,7 @@ def create_order(customer_id):
         order = Order(
             organization_id=active_organization_id(),
             customer_id=customer.id,
-            code=f"DH{datetime.utcnow():%Y%m%d%H%M%S}{customer.id}",
+            code=f"DH{datetime.utcnow():%Y%m%d%H%M%S%f}{customer.id}",
             total_amount=total_amount,
             status=request.form.get('status') or 'Mới',
             note=request.form.get('note', '').strip(),
@@ -2401,8 +4318,397 @@ def create_order(customer_id):
         update_customer_points(customer.id)
         flash(f'Đã tạo đơn {order.code} cho {customer.name}.', 'success')
         return redirect(url_for('order_document', order_id=order.id))
-    return render_template('order_form.html', customer=customer, now=datetime.utcnow)
+    return render_template(
+        'order_form.html',
+        customer=customer,
+        now=datetime.utcnow,
+        source_order=None,
+        order_items=[None],
+    )
 
+
+@app.route('/orders/<int:order_id>/recreate')
+def recreate_order(order_id):
+    source_order = Order.query.join(Customer).filter(
+        Order.id == order_id,
+        Order.organization_id == active_organization_id(),
+        Customer.id.in_(visible_customer_query().with_entities(Customer.id)),
+    ).first_or_404()
+    return render_template(
+        'order_form.html',
+        customer=source_order.customer,
+        now=datetime.utcnow,
+        source_order=source_order,
+        order_items=source_order.items or [None],
+    )
+
+
+def get_visible_order(order_id):
+    return Order.query.join(Customer).filter(
+        Order.id == order_id,
+        Order.organization_id == active_organization_id(),
+        Customer.id.in_(visible_customer_query().with_entities(Customer.id)),
+    ).first_or_404()
+
+
+@app.route('/orders/<int:order_id>/edit', methods=['GET', 'POST'])
+def edit_order(order_id):
+    order = get_visible_order(order_id)
+    if request.method == 'POST':
+        status = (request.form.get('status') or '').strip()
+        if status not in ORDER_STATUSES:
+            flash('Trạng thái đơn hàng không hợp lệ.', 'danger')
+            return redirect(url_for('edit_order', order_id=order.id))
+        try:
+            discount_amount = parse_order_number(request.form.get('discount_amount'), 'Chiết khấu')
+            vat_amount = parse_order_number(request.form.get('vat_amount'), 'VAT')
+            paid_amount = parse_order_number(request.form.get('paid_amount'), 'Số tiền đã thu')
+            items = parse_order_items(request.form)
+        except ValueError as error:
+            flash(str(error), 'danger')
+            return redirect(url_for('edit_order', order_id=order.id))
+
+        old_items = [
+            (
+                item.product_code or '',
+                item.product_name,
+                item.unit or '',
+                item.quantity,
+                item.unit_price,
+            )
+            for item in order.items
+        ]
+        new_items = [
+            (item.product_code or '', item.product_name, item.unit or '', item.quantity, item.unit_price)
+            for item in items
+        ]
+        note = (request.form.get('note') or '').strip()
+        production_details_changed = old_items != new_items or (order.note or '') != note
+        financial_details_changed = (
+            old_items != new_items
+            or order.discount_amount != discount_amount
+            or order.vat_amount != vat_amount
+        )
+        paid_amount_changed = order.paid_amount != paid_amount
+        pending_payment = (
+            order.payment
+            if order.payment and order.payment.status == 'pending'
+            and (financial_details_changed or paid_amount_changed)
+            else None
+        )
+        if (
+            pending_payment
+            and pending_payment.payment_method == 'payos'
+            and pending_payment.checkout_url
+        ):
+            try:
+                _payos_cancel_order_link(pending_payment)
+            except RuntimeError as error:
+                flash(f'Không thể sửa số tiền đơn: {error}', 'danger')
+                return redirect(url_for('edit_order', order_id=order.id))
+
+        order.items.clear()
+        order.items.extend(items)
+        subtotal = sum(item.quantity * item.unit_price for item in items)
+        order.discount_amount = discount_amount
+        order.vat_amount = vat_amount
+        order.total_amount = max(subtotal - discount_amount + vat_amount, 0)
+        order.paid_amount = paid_amount
+        order.status = status
+        order.note = note
+        order.delivery_address = (request.form.get('delivery_address') or '').strip()
+        order.payment_details = (request.form.get('payment_details') or '').strip()
+        if financial_details_changed:
+            order.commission_override = None
+            order.commission_override_reason = None
+            order.commission_override_by = None
+            order.commission_override_at = None
+        if (
+            order.payment
+            and order.payment.status == 'pending'
+            and (financial_details_changed or paid_amount_changed)
+        ):
+            order.payment.status = 'cancelled'
+            record_audit('order.payment_cancelled', 'OrderPayment', order.payment.id, {
+                'reason': 'order_financial_details_changed',
+            })
+        if production_details_changed and order.production_sent_at:
+            order.production_sent_at = None
+            if order.status == 'Đã gửi sản xuất':
+                order.status = 'Đang xử lý'
+        snapshot_order_item_costs(order, only_missing=False)
+        record_audit('order.update', 'Order', order.id, {
+            'total_amount': order.total_amount,
+            'status': order.status,
+        })
+        db.session.commit()
+        update_customer_points(order.customer_id)
+        flash(f'Đã cập nhật đơn {order.code}.', 'success')
+        return redirect(url_for('order_document', order_id=order.id))
+    return render_template('order_edit.html', order=order, order_statuses=ORDER_STATUSES)
+
+
+@app.route('/orders/<int:order_id>/delete', methods=['POST'])
+def delete_order(order_id):
+    order = get_visible_order(order_id)
+    if order.payment:
+        flash('Không thể xóa đơn có lịch sử thanh toán; hãy giữ lại để đối soát.', 'warning')
+        return redirect(url_for('order_document', order_id=order.id))
+    order_code = order.code
+    customer_id = order.customer_id
+    record_audit('order.delete', 'Order', order.id, {'order_code': order_code})
+    db.session.delete(order)
+    db.session.commit()
+    update_customer_points(customer_id)
+    flash(f'Đã xóa đơn {order_code}.', 'success')
+    return redirect(url_for('orders'))
+
+
+@app.route('/orders/<int:order_id>/production', methods=['POST'])
+def send_order_to_production(order_id):
+    order = get_visible_order(order_id)
+    order.production_sent_at = datetime.utcnow()
+    order.status = 'Đã gửi sản xuất'
+    production_message = production_order_message(order)
+    record_audit('order.send_to_production', 'Order', order.id, {
+        'item_count': len(order.items),
+    })
+    db.session.commit()
+    return render_template(
+        'production_order.html',
+        order=order,
+        production_message=production_message,
+    )
+
+
+def production_order_message(order):
+    lines = [
+        f'ĐƠN SẢN XUẤT: {order.code}',
+        f'Trạng thái: {order.status}',
+        '',
+        'Sản phẩm:',
+    ]
+    lines.extend(
+        f'- {item.product_code + " | " if item.product_code else ""}'
+        f'{item.product_name} | ĐVT: {item.unit or "—"} | SL: {item.quantity:g}'
+        for item in order.items
+    )
+    if order.note:
+        lines.extend(['', f'Ghi chú sản xuất: {order.note}'])
+    return '\n'.join(lines)
+
+
+def _payos_checksum_key():
+    return (
+        os.environ.get('PAYOS_CHECKSUM_KEY', '').strip()
+        or os.environ.get('PAYOS_WEBHOOK_SECRET', '').strip()
+    )
+
+
+def _payos_config():
+    client_id = os.environ.get('PAYOS_CLIENT_ID', '').strip()
+    api_key = os.environ.get('PAYOS_API_KEY', '').strip()
+    checksum_key = _payos_checksum_key()
+    if not client_id or not api_key or not checksum_key:
+        raise RuntimeError(
+            'Thiếu cấu hình PAYOS_CLIENT_ID, PAYOS_API_KEY hoặc PAYOS_WEBHOOK_SECRET.'
+        )
+    return client_id, api_key, checksum_key
+
+
+def _payos_signature(data, secret):
+    values = []
+    for key in sorted(data):
+        if key == 'signature':
+            continue
+        value = data[key]
+        if isinstance(value, bool):
+            value = str(value).lower()
+        elif isinstance(value, (dict, list)):
+            value = json.dumps(value, separators=(',', ':'), ensure_ascii=False)
+        values.append(f'{key}={value if value is not None else ""}')
+    return hmac.new(
+        secret.encode('utf-8'),
+        '&'.join(values).encode('utf-8'),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _new_payos_order_code():
+    for _ in range(10):
+        candidate = secrets.randbelow(900_000_000) + 100_000_000
+        if not OrderPayment.query.filter_by(order_code=candidate).first():
+            return candidate
+    raise RuntimeError('Không tạo được mã giao dịch PayOS duy nhất.')
+
+
+def _payos_create_order_link(payment):
+    client_id, api_key, checksum_key = _payos_config()
+    base_url = os.environ.get('PAYOS_API_URL', 'https://api-merchant.payos.vn').strip().rstrip('/')
+    base_parts = urlsplit(base_url)
+    if base_parts.scheme != 'https' or not base_parts.netloc:
+        raise RuntimeError('PAYOS_API_URL phải là địa chỉ HTTPS hợp lệ.')
+
+    payment_url = url_for(
+        'customer_order_payment',
+        token=payment.public_token,
+        _external=True,
+    )
+    description = f'CRM {payment.order.code}'[:25]
+    payload = {
+        'orderCode': payment.order_code,
+        'amount': payment.amount,
+        'description': description,
+        'cancelUrl': payment_url,
+        'returnUrl': payment_url,
+    }
+    payload['signature'] = _payos_signature(payload, checksum_key)
+    request_obj = Request(
+        f'{base_url}/v2/payment-requests',
+        data=json.dumps(payload).encode('utf-8'),
+        headers={
+            'Accept': 'application/json',
+            'Content-Type': 'application/json',
+            'User-Agent': 'CRM-HAY-PayOS/1.0',
+            'x-client-id': client_id,
+            'x-api-key': api_key,
+        },
+        method='POST',
+    )
+    try:
+        with urlopen(request_obj, timeout=15) as response:
+            result = json.loads(response.read().decode('utf-8'))
+    except HTTPError as error:
+        raise RuntimeError(f'PayOS từ chối yêu cầu thanh toán (HTTP {error.code}).') from error
+    except (URLError, TimeoutError) as error:
+        raise RuntimeError('Không thể kết nối PayOS. Vui lòng thử lại sau.') from error
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise RuntimeError('PayOS trả về phản hồi không hợp lệ.') from error
+
+    if not isinstance(result, dict) or result.get('code') not in (None, '00'):
+        raise RuntimeError('PayOS không tạo được yêu cầu thanh toán.')
+    data = result.get('data')
+    if not isinstance(data, dict) or not data.get('checkoutUrl') or not data.get('qrCode'):
+        raise RuntimeError('PayOS không trả về đủ liên kết hoặc dữ liệu QR.')
+    return data['checkoutUrl'], data['qrCode'], result
+
+
+def _payos_cancel_order_link(payment):
+    client_id, api_key, _ = _payos_config()
+    base_url = os.environ.get('PAYOS_API_URL', 'https://api-merchant.payos.vn').strip().rstrip('/')
+    base_parts = urlsplit(base_url)
+    if base_parts.scheme != 'https' or not base_parts.netloc:
+        raise RuntimeError('PAYOS_API_URL phải là địa chỉ HTTPS hợp lệ.')
+    request_obj = Request(
+        f'{base_url}/v2/payment-requests/{payment.order_code}/cancel',
+        data=json.dumps({
+            'cancellationReason': 'Đơn hàng đã thay đổi trong CRM',
+        }).encode('utf-8'),
+        headers={
+            'Accept': 'application/json',
+            'Content-Type': 'application/json',
+            'User-Agent': 'CRM-HAY-PayOS/1.0',
+            'x-client-id': client_id,
+            'x-api-key': api_key,
+        },
+        method='POST',
+    )
+    try:
+        with urlopen(request_obj, timeout=15) as response:
+            result = json.loads(response.read().decode('utf-8'))
+    except HTTPError as error:
+        raise RuntimeError(f'PayOS từ chối hủy liên kết (HTTP {error.code}).') from error
+    except (URLError, TimeoutError) as error:
+        raise RuntimeError('Không thể xác nhận hủy liên kết PayOS. Vui lòng thử lại.') from error
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise RuntimeError('PayOS trả về phản hồi hủy liên kết không hợp lệ.') from error
+    if (
+        not isinstance(result, dict)
+        or result.get('code') != '00'
+        or not isinstance(result.get('data'), dict)
+        or result['data'].get('status') != 'CANCELLED'
+    ):
+        raise RuntimeError(
+            'PayOS chưa xác nhận hủy liên kết. Hãy kiểm tra trạng thái thanh toán rồi thử lại.'
+        )
+
+
+def _qr_data_uri(qr_value):
+    import qrcode
+    from qrcode.image.svg import SvgPathImage
+
+    image = qrcode.make(qr_value, image_factory=SvgPathImage)
+    svg_data = image.to_string()
+    if isinstance(svg_data, str):
+        svg_data = svg_data.encode('utf-8')
+    return 'data:image/svg+xml;base64,' + base64.b64encode(svg_data).decode('ascii')
+
+
+@app.route('/api/payos/webhook', methods=['GET', 'POST'])
+@app.route('/api/payos/webhook/', methods=['GET', 'POST'])
+def payos_webhook():
+    if request.method == 'GET':
+        return {'ok': True, 'service': 'payos-webhook'}
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get('data'), dict):
+        return {'ok': False, 'message': 'PayOS payload không hợp lệ.'}, 400
+    data = payload['data']
+    signature = payload.get('signature') or data.get('signature')
+    checksum_key = _payos_checksum_key()
+    if not checksum_key:
+        return {'ok': False, 'message': 'PayOS checksum key chưa được cấu hình.'}, 503
+    if not isinstance(signature, str) or not hmac.compare_digest(
+        signature,
+        _payos_signature(data, checksum_key),
+    ):
+        return {'ok': False, 'message': 'Chữ ký PayOS không hợp lệ.'}, 403
+
+    raw_order_code = data.get('orderCode')
+    if isinstance(raw_order_code, bool) or not str(raw_order_code or '').isdigit():
+        return {'ok': False, 'message': 'Mã đơn PayOS không hợp lệ.'}, 400
+    payment = OrderPayment.query.filter_by(order_code=int(raw_order_code)).first()
+    if not payment:
+        return {'ok': False, 'message': 'Không tìm thấy giao dịch PayOS.'}, 404
+
+    raw_amount = data.get('amount')
+    if isinstance(raw_amount, bool) or not isinstance(raw_amount, int):
+        return {'ok': False, 'message': 'Số tiền PayOS không hợp lệ.'}, 400
+    if raw_amount != payment.amount:
+        return {'ok': False, 'message': 'Số tiền thanh toán không khớp.'}, 400
+
+    successful = (
+        str(payload.get('code', data.get('code', '00'))) == '00'
+        and payload.get('success', True) is not False
+    )
+    if not successful:
+        return {'code': '00', 'desc': 'ignored'}
+    if payment.status == 'paid':
+        return {'code': '00', 'desc': 'already processed'}
+
+    payment.status = 'paid'
+    payment.paid_at = datetime.utcnow()
+    payment.provider_payload = json.dumps(payload, ensure_ascii=False)
+    payment.order.paid_amount = (payment.order.paid_amount or 0) + payment.amount
+    record_audit(
+        'order.payment_received',
+        'OrderPayment',
+        payment.id,
+        {'amount': payment.amount, 'provider': 'payos'},
+        payment.organization_id,
+    )
+    db.session.commit()
+    return {'code': '00', 'desc': 'success'}
+
+
+@app.route('/payment/order/<token>')
+def customer_order_payment(token):
+    payment = OrderPayment.query.filter_by(public_token=token).first_or_404()
+    qr_image = (
+        _qr_data_uri(payment.qr_code)
+        if payment.status == 'pending' and payment.qr_code else None
+    )
+    return render_template('customer_payment.html', payment=payment, qr_image=qr_image)
 
 
 
@@ -2438,11 +4744,93 @@ def update_order_payment(order_id):
     if not math.isfinite(paid_amount) or paid_amount < 0:
         flash('Số tiền đã thu phải là số không âm hợp lệ.', 'danger')
         return redirect(url_for('commission_order_detail', order_id=order.id))
+    if order.payment and order.payment.status == 'pending' and order.paid_amount != paid_amount:
+        if order.payment.payment_method == 'payos' and order.payment.checkout_url:
+            try:
+                _payos_cancel_order_link(order.payment)
+            except RuntimeError as error:
+                flash(f'Không thể cập nhật số tiền đơn: {error}', 'danger')
+                return redirect(url_for('commission_order_detail', order_id=order.id))
+        order.payment.status = 'cancelled'
+        record_audit('order.payment_cancelled', 'OrderPayment', order.payment.id, {
+            'reason': 'manual_payment_updated',
+        })
     order.paid_amount = paid_amount
     record_audit('order.payment_update', 'Order', order.id, {'paid_amount': paid_amount})
     db.session.commit()
     flash('Đã cập nhật số tiền khách đã thanh toán.', 'success')
     return redirect(url_for('commission_order_detail', order_id=order.id))
+
+
+@app.route('/orders/<int:order_id>/payment/payos', methods=['POST'])
+def create_order_payment(order_id):
+    order = get_visible_order(order_id)
+    if order.payment and order.payment.status == 'paid':
+        flash('Đơn hàng này đã thanh toán thành công qua PayOS.', 'success')
+        return redirect(url_for('order_document', order_id=order.id))
+
+    amount = int(round(max((order.total_amount or 0) - (order.paid_amount or 0), 0)))
+    if amount <= 0:
+        flash('Đơn hàng không còn số dư cần thanh toán.', 'warning')
+        return redirect(url_for('order_document', order_id=order.id))
+    organization_id = order.organization_id or active_organization_id()
+    if not organization_id:
+        return 'Đơn hàng chưa thuộc workspace hợp lệ.', 400
+
+    payment = order.payment
+    if (
+        payment
+        and payment.payment_method == 'payos'
+        and payment.status == 'pending'
+        and payment.amount == amount
+        and payment.checkout_url
+        and payment.qr_code
+    ):
+        return redirect(url_for('order_document', order_id=order.id))
+
+    if payment is None:
+        payment = OrderPayment(
+            order=order,
+            organization_id=organization_id,
+            user_id=current_user().id,
+            order_code=_new_payos_order_code(),
+            public_token=secrets.token_urlsafe(32),
+            amount=amount,
+            payment_method='payos',
+            status='pending',
+        )
+        db.session.add(payment)
+    else:
+        payment.organization_id = organization_id
+        payment.user_id = current_user().id
+        payment.order_code = _new_payos_order_code()
+        payment.public_token = payment.public_token or secrets.token_urlsafe(32)
+        payment.amount = amount
+        payment.payment_method = 'payos'
+        payment.status = 'pending'
+        payment.checkout_url = None
+        payment.qr_code = None
+        payment.provider_payload = None
+        payment.paid_at = None
+
+    try:
+        checkout_url, qr_code, provider_payload = _payos_create_order_link(payment)
+    except RuntimeError as error:
+        db.session.rollback()
+        flash(f'Không thể tạo thanh toán PayOS: {error}', 'danger')
+        return redirect(url_for('order_document', order_id=order.id))
+
+    payment.checkout_url = checkout_url
+    payment.qr_code = qr_code
+    payment.provider_payload = json.dumps(provider_payload, ensure_ascii=False)
+    db.session.flush()
+    record_audit('order.payment_created', 'OrderPayment', payment.id, {
+        'amount': amount,
+        'provider': 'payos',
+    }, organization_id)
+    db.session.commit()
+    flash('Đã tạo mã QR và liên kết thanh toán PayOS.', 'success')
+    return redirect(url_for('order_document', order_id=order.id))
 
 
 @app.route('/orders/<int:order_id>/commission')
@@ -2461,6 +4849,7 @@ def commission_order_detail(order_id):
         'commission_order_detail.html',
         order=order,
         commission_summary=order_commission_summary(order),
+        commission_estimate=calculate_order_commission_amount(order),
         is_commission_admin=current_user().role == 'admin',
     )
 
@@ -2474,11 +4863,169 @@ def order_document(order_id):
     ).first()
     if not order:
         return 'Không tìm thấy đơn hàng.', 404
+    qr_image = (
+        _qr_data_uri(order.payment.qr_code)
+        if order.payment and order.payment.status == 'pending' and order.payment.qr_code else None
+    )
     return render_template(
         'order_document.html',
         order=order,
         commission_summary=order_commission_summary(order),
+        commission_estimate=calculate_order_commission_amount(order),
         is_commission_admin=current_user().role == 'admin',
+        can_view_order_commission=(
+            current_user().role == 'admin'
+            or order.sales_user_id == current_user().id
+        ),
+        qr_image=qr_image,
+        customer_payment_url=(
+            url_for('customer_order_payment', token=order.payment.public_token, _external=True)
+            if order.payment and order.payment.public_token else None
+        ),
+    )
+
+
+@app.route('/orders/<int:order_id>/commission-cost-image', methods=['POST'])
+def upload_order_commission_cost_image(order_id):
+    order = get_visible_order(order_id)
+    if current_user().role != 'admin' and order.sales_user_id != current_user().id:
+        return 'Không tìm thấy đơn hàng.', 404
+
+    if request.form.get('apply_costs') == '1':
+        serializer = URLSafeTimedSerializer(
+            app.config['SECRET_KEY'],
+            salt='commission-cost-review',
+        )
+        try:
+            review = serializer.loads(
+                request.form.get('review_token') or '',
+                max_age=1800,
+            )
+        except BadSignature:
+            flash('Kết quả đối chiếu đã hết hạn hoặc không hợp lệ. Hãy tải ảnh lên lại.', 'warning')
+            return redirect(url_for('order_document', order_id=order.id))
+
+        costs = review.get('costs') if isinstance(review, dict) else None
+        expected_item_ids = {str(item.id) for item in order.items}
+        if (
+            not isinstance(costs, dict)
+            or set(costs) != expected_item_ids
+            or review.get('order_id') != order.id
+            or review.get('organization_id') != order.organization_id
+            or review.get('user_id') != current_user().id
+            or review.get('items_fingerprint') != commission_order_items_fingerprint(order)
+        ):
+            flash('Đơn hàng đã thay đổi hoặc kết quả ghép không còn hợp lệ. Hãy tải ảnh lên lại.', 'warning')
+            return redirect(url_for('order_document', order_id=order.id))
+
+        updates = []
+        for item in order.items:
+            try:
+                cost_price = float(costs[str(item.id)])
+            except (TypeError, ValueError):
+                flash('Kết quả OCR có giá vốn không hợp lệ. Hãy tải ảnh lên lại.', 'danger')
+                return redirect(url_for('order_document', order_id=order.id))
+            if not math.isfinite(cost_price) or cost_price < 0:
+                flash('Kết quả OCR có giá vốn không hợp lệ. Hãy tải ảnh lên lại.', 'danger')
+                return redirect(url_for('order_document', order_id=order.id))
+            updates.append((item, cost_price))
+
+        if not updates:
+            flash('Chưa có dòng sản phẩm nào được ghép tự động.', 'warning')
+            return redirect(url_for('order_document', order_id=order.id))
+        for item, cost_price in updates:
+            item.cost_price_snapshot = cost_price
+        record_audit(
+            'commission.cost_image_apply',
+            'Order',
+            order.id,
+            {'updated_items': len(updates), 'source': 'ocr'},
+        )
+        db.session.commit()
+        flash(
+            f'Đã cập nhật giá vốn cho {len(updates)} dòng hàng. '
+            'Hoa hồng được tính lại theo giá vốn mới.',
+            'success',
+        )
+        return redirect(url_for('order_document', order_id=order.id))
+
+    image_file = request.files.get('cost_image')
+    if image_file is None:
+        flash('Hãy chọn ảnh đơn giá vốn cần đọc.', 'danger')
+        return redirect(url_for('order_document', order_id=order.id))
+    try:
+        ocr_result = read_commission_cost_image(image_file)
+    except ValueError as error:
+        flash(str(error), 'danger')
+        return redirect(url_for('order_document', order_id=order.id))
+    except (tesseract_runtime.TesseractNotFoundError, tesseract_runtime.TesseractError):
+        logger.exception('Local OCR failed for order %s', order.id)
+        flash(
+            'Không đọc được ảnh. Hãy kiểm tra Tesseract OCR và bộ ngôn ngữ tiếng Việt đã được cài đặt.',
+            'danger',
+        )
+        return redirect(url_for('order_document', order_id=order.id))
+
+    matches = match_commission_cost_rows(order.items, ocr_result['rows'])
+    matched_costs = {
+        item.id: matches[item.id]['cost_price']
+        for item in order.items if matches.get(item.id)
+    }
+    matched_cost_units = {
+        item.id: matches[item.id]['unit']
+        for item in order.items if matches.get(item.id)
+    }
+    commission_breakdown = calculate_order_commission_breakdown(
+        order,
+        cost_price_overrides=matched_costs,
+        cost_price_units=matched_cost_units,
+    )
+    item_reviews = []
+    for item in order.items:
+        matched_row = matches.get(item.id)
+        item_unit = normalize_commission_unit(item.unit or '')
+        matched_unit = (
+            normalize_commission_unit(matched_row['unit'] or '')
+            if matched_row else ''
+        )
+        item_reviews.append({
+            'item': item,
+            'matched_row': matched_row,
+            'unit_match': bool(item_unit and matched_unit and item_unit == matched_unit),
+        })
+    can_confirm = bool(item_reviews) and all(
+        review['matched_row'] for review in item_reviews
+    )
+    review_token = None
+    if can_confirm:
+        serializer = URLSafeTimedSerializer(
+            app.config['SECRET_KEY'],
+            salt='commission-cost-review',
+        )
+        review_token = serializer.dumps({
+            'order_id': order.id,
+            'organization_id': order.organization_id,
+            'user_id': current_user().id,
+            'items_fingerprint': commission_order_items_fingerprint(order),
+            'costs': {
+                str(review['item'].id): float(review['matched_row']['cost_price'])
+                for review in item_reviews
+            },
+        })
+    return render_template(
+        'commission_cost_review.html',
+        order=order,
+        item_reviews=item_reviews,
+        commission_breakdown=commission_breakdown,
+        can_confirm=can_confirm,
+        unit_mismatch_count=sum(
+            not review['unit_match']
+            for review in item_reviews if review['matched_row']
+        ),
+        review_token=review_token,
+        cost_rows=ocr_result['rows'],
+        discount_amount=ocr_result['discount_amount'],
+        vat_label=ocr_result['vat_label'],
     )
 
 
@@ -2700,6 +5247,13 @@ def delete_customer(c_id):
 def settings():
     items = Setting.query.filter_by(organization_id=active_organization_id()).order_by(Setting.key).all()
     organization_id = active_organization_id()
+    facebook_secret_setting_ids = {
+        item.id for item in items
+        if item.key.startswith('FACEBOOK_') and any(
+            secret_name in item.key
+            for secret_name in ('TOKEN', 'SECRET', 'VERIFY')
+        )
+    }
     sheet_setting = Setting.query.filter_by(
         organization_id=organization_id,
         key='COMMISSION_GOOGLE_SHEET_URL',
@@ -2732,7 +5286,75 @@ def settings():
         commission_employee_codes=employee_codes,
         commission_mappings=mappings,
         commission_sales_users=sales_users,
+        facebook_secret_setting_ids=facebook_secret_setting_ids,
     )
+
+
+@app.route('/messages/settings')
+@admin_required
+def facebook_messenger_settings():
+    organization_id = active_organization_id()
+    return render_template(
+        'facebook_messenger_settings.html',
+        facebook_app_secret_configured=bool(
+            get_organization_setting_value('FACEBOOK_APP_SECRET', organization_id)
+        ),
+        facebook_webhook_token_configured=bool(
+            get_organization_setting_value('FACEBOOK_WEBHOOK_VERIFY_TOKEN', organization_id)
+        ),
+        facebook_webhook_callback_url=(
+            os.environ.get('FACEBOOK_WEBHOOK_CALLBACK_URL')
+            or 'https://crmhay.cloud/webhooks/facebook'
+        ),
+        csrf_value=csrf_token(),
+    )
+
+
+@app.route('/messages/settings/webhook', methods=['POST'])
+@admin_required
+def save_facebook_webhook_settings():
+    organization_id = active_organization_id()
+    app_secret = (request.form.get('app_secret') or '').strip()
+    verify_token = (request.form.get('verify_token') or '').strip()
+    if len(app_secret) > 500 or len(verify_token) > 200:
+        flash('Thông tin cấu hình Facebook quá dài.', 'danger')
+        return redirect(url_for('facebook_messenger_settings'))
+
+    updated_keys = []
+    for key, value, description in (
+        ('FACEBOOK_APP_SECRET', app_secret, 'Meta App Secret cho xác thực webhook'),
+        (
+            'FACEBOOK_WEBHOOK_VERIFY_TOKEN', verify_token,
+            'Verify Token dùng khi đăng ký Meta Webhooks',
+        ),
+    ):
+        if not value:
+            continue
+        setting = Setting.query.filter_by(
+            organization_id=organization_id, key=key,
+        ).first()
+        if setting:
+            setting.value = value
+            setting.description = description
+        else:
+            db.session.add(Setting(
+                organization_id=organization_id,
+                key=key,
+                value=value,
+                description=description,
+            ))
+        updated_keys.append(key)
+
+    if updated_keys:
+        record_audit(
+            'facebook.webhook_configure', 'Setting',
+            details={'keys': updated_keys},
+        )
+        db.session.commit()
+        flash('Đã lưu cấu hình webhook Facebook. Giá trị bí mật được ẩn.', 'success')
+    else:
+        flash('Nhập App Secret hoặc Verify Token để cập nhật cấu hình.', 'warning')
+    return redirect(url_for('facebook_messenger_settings'))
 
 
 @app.route('/settings/commission-sheet', methods=['POST'])
@@ -2940,14 +5562,531 @@ def add_setting():
 @app.route('/settings/<int:s_id>/edit', methods=['GET', 'POST'])
 def edit_setting(s_id):
     s = Setting.query.filter_by(id=s_id, organization_id=active_organization_id()).first_or_404()
+    is_sensitive = (
+        s.key.startswith('FACEBOOK_')
+        and any(secret_name in s.key for secret_name in ('TOKEN', 'SECRET', 'VERIFY'))
+    )
     if request.method == 'POST':
-        s.value = request.form.get('value')
+        value = request.form.get('value')
+        if not is_sensitive or value:
+            s.value = value
         s.description = request.form.get('description')
         record_audit('setting.update', 'Setting', s.id, {'key': s.key})
         db.session.commit()
         flash('Đã cập nhật setting', 'success')
         return redirect(url_for('settings'))
-    return render_template('setting_form.html', s=s)
+    return render_template('setting_form.html', s=s, is_sensitive=is_sensitive)
+
+
+def facebook_inbox_conversation_json(conversation):
+    customer = conversation.customer
+    labels = []
+    try:
+        labels = json.loads(conversation.labels or '[]')
+    except (TypeError, ValueError):
+        labels = []
+    assigned_user = (
+        User.query.filter_by(
+            id=customer.assigned_user_id,
+            organization_id=conversation.organization_id,
+        ).first()
+        if customer and customer.assigned_user_id else None
+    )
+    return {
+        'id': conversation.id,
+        'page_id': conversation.page_id,
+        'page_name': conversation.page_name,
+        'customer_id': customer.id if customer else None,
+        'customer_name': (
+            customer.name if customer else conversation.participant_name
+        ) or 'Khách hàng Facebook',
+        'participant_id': conversation.participant_id,
+        'last_message_at': (
+            conversation.last_message_at.isoformat()
+            if conversation.last_message_at else None
+        ),
+        'last_message_text': conversation.last_message_text or '',
+        'status': conversation.status,
+        'is_unread': conversation.is_unread,
+        'labels': labels if isinstance(labels, list) else [],
+        'assigned_user_id': assigned_user.id if assigned_user else None,
+        'assigned_username': assigned_user.username if assigned_user else None,
+        'updated_at': conversation.updated_at.isoformat() if conversation.updated_at else None,
+    }
+
+
+def get_visible_facebook_inbox_conversation(conversation_id):
+    conversation = FacebookInboxConversation.query.filter_by(
+        id=conversation_id,
+        organization_id=active_organization_id(),
+    ).first_or_404()
+    user = current_user()
+    if user.role != 'admin' and (
+        not conversation.customer
+        or conversation.customer.assigned_user_id != user.id
+    ):
+        abort(404)
+    return conversation
+
+
+def process_facebook_webhook_message(organization_id, page, event):
+    page_id = str(page.get('id') or '')
+    sender_id = str((event.get('sender') or {}).get('id') or '')
+    recipient_id = str((event.get('recipient') or {}).get('id') or '')
+    if not page_id or not sender_id:
+        return
+
+    is_page_sender = sender_id == page_id
+    participant_id = recipient_id if is_page_sender else sender_id
+    if not participant_id:
+        return
+    existing_conversation = FacebookInboxConversation.query.filter_by(
+        organization_id=organization_id,
+        page_id=page_id,
+        participant_id=participant_id,
+    ).first()
+    conversation_id = (
+        existing_conversation.conversation_id
+        if existing_conversation else f'psid:{participant_id}'
+    )
+    customer = Customer.query.filter_by(
+        organization_id=organization_id,
+        facebook_id=participant_id,
+    ).first()
+    message = event.get('message') or {}
+    postback = event.get('postback') or {}
+    if not message and postback:
+        postback_text = postback.get('title') or postback.get('payload') or 'Khách đã chọn một mục.'
+        event_timestamp = event.get('timestamp') or datetime.utcnow().timestamp() * 1000
+        synthetic_id = hashlib.sha256(
+            f'{participant_id}:{event_timestamp}:{postback_text}'.encode('utf-8')
+        ).hexdigest()
+        message = {'mid': f'postback:{synthetic_id}', 'text': str(postback_text)}
+    if not message:
+        return
+
+    timestamp = event.get('timestamp')
+    raw_message = {
+        'id': message.get('mid') or message.get('message_id'),
+        'from': {
+            'id': sender_id,
+            'name': customer.name if customer and not is_page_sender else '',
+        },
+        'message': message.get('text') or '',
+        'attachments': message.get('attachments') or [],
+        'created_time': timestamp,
+    }
+    if not raw_message['id']:
+        return
+    participants = [
+        {'id': page_id, 'name': page.get('name') or 'Facebook Page'},
+        {
+            'id': participant_id,
+            'name': customer.name if customer else 'Khách hàng Facebook',
+        },
+    ]
+    upsert_facebook_inbox_conversation(
+        organization_id,
+        page,
+        {
+            'id': conversation_id,
+            'participants': {'data': participants},
+            'messages': {'data': [raw_message]},
+        },
+        mark_unread=not is_page_sender,
+    )
+
+
+@app.route('/messages')
+def facebook_inbox():
+    user = current_user()
+    sales_users = (
+        User.query.filter_by(
+            organization_id=active_organization_id(),
+            role='sales',
+            is_active=True,
+        ).order_by(User.username).all()
+        if user.role == 'admin' else []
+    )
+    return render_template(
+        'facebook_inbox.html',
+        is_admin=user.role == 'admin',
+        sales_users=sales_users,
+        csrf_value=csrf_token(),
+    )
+
+
+@app.route('/api/messenger/pages')
+def facebook_inbox_pages():
+    pages = FacebookInboxPage.query.filter_by(
+        organization_id=active_organization_id(),
+    ).order_by(FacebookInboxPage.page_name).all()
+    return {
+        'pages': [{'id': page.page_id, 'name': page.page_name} for page in pages],
+    }
+
+
+@app.route('/api/messenger/conversations')
+def facebook_inbox_conversations():
+    user = current_user()
+    query = FacebookInboxConversation.query.filter_by(
+        organization_id=active_organization_id(),
+    ).options(selectinload(FacebookInboxConversation.customer))
+    customer_joined = False
+    if user.role != 'admin':
+        query = query.join(
+            FacebookInboxConversation.customer,
+        ).filter(Customer.assigned_user_id == user.id)
+        customer_joined = True
+
+    page_id = (request.args.get('page_id') or '').strip()
+    if page_id:
+        query = query.filter(FacebookInboxConversation.page_id == page_id)
+    status = (request.args.get('status') or 'open').strip()
+    if status in {'open', 'closed'}:
+        query = query.filter(FacebookInboxConversation.status == status)
+    elif status == 'unread':
+        query = query.filter(FacebookInboxConversation.is_unread.is_(True))
+    search = (request.args.get('q') or '').strip()[:100]
+    if search:
+        if not customer_joined:
+            query = query.outerjoin(FacebookInboxConversation.customer)
+        query = query.filter(db.or_(
+            Customer.name.ilike(f'%{search}%'),
+            FacebookInboxConversation.last_message_text.ilike(f'%{search}%'),
+            FacebookInboxConversation.participant_id.ilike(f'%{search}%'),
+        ))
+    conversations = query.order_by(
+        FacebookInboxConversation.is_unread.desc(),
+        FacebookInboxConversation.last_message_at.desc().nullslast(),
+        FacebookInboxConversation.updated_at.desc(),
+    ).limit(300).all()
+    return {
+        'conversations': [
+            facebook_inbox_conversation_json(conversation)
+            for conversation in conversations
+        ],
+    }
+
+
+@app.route('/api/messenger/conversations/<int:conversation_id>')
+def facebook_inbox_thread(conversation_id):
+    conversation = get_visible_facebook_inbox_conversation(conversation_id)
+    messages = FacebookInboxMessage.query.filter_by(
+        organization_id=conversation.organization_id,
+        inbox_conversation_id=conversation.id,
+    ).order_by(FacebookInboxMessage.created_at.desc()).limit(200).all()
+    messages.reverse()
+    return {
+        'conversation': facebook_inbox_conversation_json(conversation),
+        'messages': [{
+            'id': message.id,
+            'direction': message.direction,
+            'text': message.message_text or '',
+            'sender_name': message.sender_name or '',
+            'attachments': json.loads(message.attachments or '[]'),
+            'created_at': message.created_at.isoformat(),
+        } for message in messages],
+    }
+
+
+@app.route('/api/messenger/conversations/<int:conversation_id>', methods=['PATCH'])
+def update_facebook_inbox_conversation(conversation_id):
+    conversation = get_visible_facebook_inbox_conversation(conversation_id)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return {'error': 'Dữ liệu cập nhật hội thoại không hợp lệ.'}, 400
+    if 'status' in payload:
+        status = payload.get('status')
+        if status not in {'open', 'closed'}:
+            return {'error': 'Trạng thái hội thoại không hợp lệ.'}, 400
+        conversation.status = status
+    if 'is_unread' in payload:
+        if not isinstance(payload.get('is_unread'), bool):
+            return {'error': 'Giá trị đã đọc/chưa đọc không hợp lệ.'}, 400
+        conversation.is_unread = payload['is_unread']
+    if 'labels' in payload:
+        labels = payload.get('labels')
+        if not isinstance(labels, list) or len(labels) > 15:
+            return {'error': 'Danh sách nhãn không hợp lệ.'}, 400
+        cleaned_labels = []
+        for label in labels:
+            if not isinstance(label, str):
+                return {'error': 'Nhãn không hợp lệ.'}, 400
+            label = label.strip()[:40]
+            if label and label not in cleaned_labels:
+                cleaned_labels.append(label)
+        conversation.labels = json.dumps(cleaned_labels, ensure_ascii=False)
+    if 'assigned_user_id' in payload:
+        if current_user().role != 'admin':
+            return {'error': 'Chỉ Admin mới được phân công hội thoại.'}, 403
+        assigned_user_id = payload.get('assigned_user_id')
+        sales_user = None
+        if assigned_user_id is not None:
+            if not isinstance(assigned_user_id, int):
+                return {'error': 'Tài khoản Sales không hợp lệ.'}, 400
+            sales_user = User.query.filter_by(
+                id=assigned_user_id,
+                organization_id=active_organization_id(),
+                role='sales',
+                is_active=True,
+            ).first()
+            if not sales_user:
+                return {'error': 'Tài khoản Sales không hợp lệ hoặc đã bị khóa.'}, 400
+        if conversation.customer:
+            conversation.customer.assigned_user_id = (
+                sales_user.id if sales_user else None
+            )
+        record_audit(
+            'facebook.conversation_assign',
+            'FacebookInboxConversation',
+            conversation.id,
+            {'assigned_user_id': sales_user.id if sales_user else None},
+        )
+    conversation.updated_at = datetime.utcnow()
+    db.session.commit()
+    return {'conversation': facebook_inbox_conversation_json(conversation)}
+
+
+@app.route('/api/messenger/conversations/<int:conversation_id>/send', methods=['POST'])
+def send_facebook_inbox_message(conversation_id):
+    conversation = get_visible_facebook_inbox_conversation(conversation_id)
+    text_message = (request.form.get('message') or '').strip()
+    uploaded_file = request.files.get('attachment')
+    if text_message and uploaded_file and uploaded_file.filename:
+        return {'error': 'Hãy gửi tin nhắn chữ và tệp đính kèm thành hai tin riêng.'}, 400
+    if len(text_message) > 2000:
+        return {'error': 'Tin nhắn không được vượt quá 2.000 ký tự.'}, 400
+    if not text_message and not (uploaded_file and uploaded_file.filename):
+        return {'error': 'Nhập nội dung hoặc chọn tệp đính kèm.'}, 400
+    recipient_id = conversation.participant_id or (
+        conversation.customer.facebook_id if conversation.customer else None
+    )
+    if not recipient_id:
+        return {'error': 'Hội thoại chưa có mã khách hàng Facebook để gửi tin.'}, 409
+
+    page_record = FacebookInboxPage.query.filter_by(
+        organization_id=conversation.organization_id,
+        page_id=conversation.page_id,
+    ).first()
+    if not page_record:
+        return {'error': 'Page chưa được đồng bộ. Hãy đồng bộ hộp thư trước.'}, 409
+    try:
+        pages = get_facebook_inbox_pages()
+        page = next(
+            (item for item in pages if str(item.get('id')) == conversation.page_id),
+            None,
+        )
+        if not page:
+            return {'error': 'Page không còn quyền truy cập bằng token hiện tại.'}, 409
+        page_token = page.get('access_token') or get_facebook_token()
+        message_content = {}
+        sent_file = None
+        if uploaded_file and uploaded_file.filename:
+            attachment_id, attachment_type, filename = upload_facebook_message_attachment(
+                conversation.page_id, page_token, uploaded_file,
+            )
+            message_content = {
+                'attachment': {
+                    'type': attachment_type,
+                    'payload': {'attachment_id': attachment_id},
+                },
+            }
+            sent_file = {'type': attachment_type, 'name': filename, 'url': None}
+        else:
+            message_content = {'text': text_message}
+        result = post_facebook_json(
+            f'{conversation.page_id}/messages',
+            page_token,
+            {
+                'recipient': {'id': recipient_id},
+                'messaging_type': 'RESPONSE',
+                'message': message_content,
+            },
+        )
+    except (HTTPError, URLError, ValueError) as exc:
+        return {'error': str(exc)}, 502
+
+    external_message_id = result.get('message_id')
+    if not external_message_id:
+        logger.error(
+            'Facebook accepted inbox send without message_id for conversation %s.',
+            conversation.id,
+        )
+        return {
+            'error': (
+                'Facebook đã phản hồi nhưng không trả mã tin nhắn. '
+                'Kiểm tra Messenger trước khi gửi lại để tránh gửi trùng.'
+            ),
+        }, 502
+
+    now = datetime.utcnow()
+    displayed_text = text_message or (
+        f'Tệp đính kèm: {sent_file["name"]}' if sent_file else ''
+    )
+    db.session.add(FacebookInboxMessage(
+        organization_id=conversation.organization_id,
+        page_id=conversation.page_id,
+        inbox_conversation_id=conversation.id,
+        external_message_id=str(external_message_id),
+        sender_id=conversation.page_id,
+        sender_name=page_record.page_name,
+        direction='outgoing',
+        message_text=displayed_text,
+        attachments=json.dumps([sent_file] if sent_file else [], ensure_ascii=False),
+        created_at=now,
+    ))
+    conversation.last_message_at = now
+    conversation.last_message_text = displayed_text
+    conversation.status = 'open'
+    conversation.is_unread = False
+    conversation.updated_at = now
+    if conversation.customer:
+        db.session.add(MessageLog(
+            organization_id=conversation.organization_id,
+            customer_id=conversation.customer.id,
+            sender_type='sales',
+            channel='facebook',
+            message=displayed_text or 'Tệp đính kèm',
+            external_message_id=str(external_message_id),
+            sent_at=now,
+        ))
+    record_audit(
+        'facebook.message_send',
+        'FacebookInboxConversation',
+        conversation.id,
+        {'page_id': conversation.page_id, 'message_id': str(external_message_id)},
+    )
+    db.session.commit()
+    return {
+        'message_id': str(external_message_id),
+        'conversation': facebook_inbox_conversation_json(conversation),
+    }
+
+
+@app.route('/api/messenger/sync', methods=['POST'])
+@admin_required
+def facebook_inbox_sync():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return {'error': 'Dữ liệu đồng bộ không hợp lệ.'}, 400
+    requested_page_id = payload.get('page_id')
+    if requested_page_id is not None and not isinstance(requested_page_id, str):
+        return {'error': 'Page ID không hợp lệ.'}, 400
+    requested_page_id = (requested_page_id or '').strip() or None
+    try:
+        imported, pages = sync_facebook_inbox(
+            active_organization_id(), requested_page_id,
+        )
+    except (HTTPError, URLError, ValueError) as exc:
+        db.session.rollback()
+        return {'error': str(exc)}, 502
+    return {'imported': imported, 'pages': pages}
+
+
+@app.route('/webhooks/facebook', methods=['GET', 'POST'])
+def facebook_webhook():
+    if request.method == 'GET':
+        verify_token = request.args.get('hub.verify_token') or ''
+        mode = request.args.get('hub.mode')
+        challenge = request.args.get('hub.challenge')
+        configured_tokens = [
+            setting.value for setting in Setting.query.filter_by(
+                key='FACEBOOK_WEBHOOK_VERIFY_TOKEN',
+            ).all() if setting.value
+        ]
+        env_token = os.environ.get('FACEBOOK_WEBHOOK_VERIFY_TOKEN')
+        if env_token:
+            configured_tokens.append(env_token)
+        if mode == 'subscribe' and challenge and any(
+            secrets.compare_digest(verify_token, token)
+            for token in configured_tokens
+        ):
+            return Response(challenge, status=200, mimetype='text/plain')
+        return 'Forbidden', 403
+
+    body = request.get_data(cache=True)
+    signature = request.headers.get('X-Hub-Signature-256', '')
+    if not signature.startswith('sha256='):
+        return 'Invalid signature', 403
+    try:
+        payload = json.loads(body.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError):
+        return 'Invalid JSON', 400
+    if (
+        not isinstance(payload, dict)
+        or payload.get('object') != 'page'
+        or not isinstance(payload.get('entry'), list)
+    ):
+        return 'Invalid webhook object', 400
+
+    page_ids = [
+        str(entry.get('id') or '')
+        for entry in payload['entry'] if isinstance(entry, dict) and entry.get('id')
+    ]
+    page_records = FacebookInboxPage.query.filter(
+        FacebookInboxPage.page_id.in_(page_ids),
+    ).all() if page_ids else []
+    organization_ids = {record.organization_id for record in page_records}
+    if not organization_ids:
+        organization_ids = {
+            setting.organization_id
+            for setting in Setting.query.filter_by(key='FACEBOOK_APP_SECRET').all()
+            if setting.organization_id
+        }
+    valid_organizations = set()
+    for organization_id in organization_ids:
+        app_secret = get_organization_setting_value(
+            'FACEBOOK_APP_SECRET', organization_id,
+        )
+        if not app_secret:
+            continue
+        expected = 'sha256=' + hmac.new(
+            app_secret.encode('utf-8'), body, hashlib.sha256,
+        ).hexdigest()
+        if secrets.compare_digest(signature, expected):
+            valid_organizations.add(organization_id)
+    if not valid_organizations:
+        return 'Invalid signature', 403
+
+    pages_by_key = {
+        (record.organization_id, record.page_id): {
+            'id': record.page_id,
+            'name': record.page_name,
+        }
+        for record in page_records
+        if record.organization_id in valid_organizations
+    }
+    for entry in payload['entry']:
+        if not isinstance(entry, dict):
+            continue
+        page_id = str(entry.get('id') or '')
+        mapped_pages = [
+            (organization_id, page)
+            for (organization_id, mapped_page_id), page in pages_by_key.items()
+            if mapped_page_id == page_id
+        ]
+        if not mapped_pages:
+            continue
+        for organization_id, page_record in mapped_pages:
+            for event in entry.get('messaging') or []:
+                if not isinstance(event, dict):
+                    continue
+                if event.get('read'):
+                    participant_id = str((event.get('sender') or {}).get('id') or '')
+                    if participant_id:
+                        conversation = FacebookInboxConversation.query.filter_by(
+                            organization_id=organization_id,
+                            page_id=page_id,
+                            participant_id=participant_id,
+                        ).first()
+                        if conversation:
+                            conversation.is_unread = False
+                            conversation.updated_at = datetime.utcnow()
+                    continue
+                process_facebook_webhook_message(organization_id, page_record, event)
+    db.session.commit()
+    return 'EVENT_RECEIVED', 200
 
 
 # ---------------------------------------------------------------------------
@@ -2959,18 +6098,46 @@ def _run_facebook_sync(job_id=None):
     try:
         with app.app_context():
             job = SyncJob.query.filter_by(id=job_id).first() if job_id else None
+            organization_id = job.organization_id if job else active_organization_id()
             if job:
                 g.organization_id = job.organization_id
             if job:
                 job.status = 'running'
                 job.started_at = datetime.utcnow()
-                job.message = 'Đang đồng bộ Facebook...'
+                job.progress_current = 0
+                job.progress_total = 0
+                job.progress_message = 'Đang kết nối Facebook...'
+                job.message = job.progress_message
                 db.session.commit()
+
+            def report_progress(page_number, page_count, scanned, page_name):
+                if not job:
+                    return
+                job.progress_current = scanned
+                job.progress_total = 0
+                if page_count:
+                    job.progress_message = (
+                        f'Page {page_number}/{page_count}: đã quét {scanned} cuộc hội thoại'
+                        + (f' ({page_name})' if page_name else '')
+                    )
+                else:
+                    job.progress_message = 'Đang lấy danh sách Page Facebook...'
+                job.message = job.progress_message
+                db.session.commit()
+
             t0 = time.time()
             logger.info("START background Facebook sync")
+            checkpoint_updates = []
+            sync_warnings = []
             messages = fetch_managed_facebook_messages(
                 *get_facebook_sync_limits(),
+                progress_callback=report_progress,
+                checkpoint_updates=checkpoint_updates,
+                organization_id=organization_id,
+                sync_warnings=sync_warnings,
             )
+            if not messages and checkpoint_updates:
+                save_facebook_sync_cursors(checkpoint_updates, organization_id)
             if not messages:
                 # Still refresh the recovery copy: an empty API result must
                 # never erase customers already stored in the database.
@@ -2980,23 +6147,37 @@ def _run_facebook_sync(job_id=None):
                     logger.exception('Could not write customer snapshot')
                 if job:
                     job.status = 'warning'
-                    job.message = 'Không tìm thấy khách nào đã cung cấp SĐT trong các hội thoại được quét.'
+                    if sync_warnings:
+                        job.message = (
+                            'Không đồng bộ được hội thoại ở một số Page: '
+                            + ', '.join(sync_warnings)
+                        )
+                    else:
+                        job.message = 'Không tìm thấy khách nào đã cung cấp SĐT trong các hội thoại được quét.'
+                    job.progress_message = job.message[:300]
+                    job.progress_total = job.progress_current
                     job.finished_at = datetime.utcnow()
                     db.session.commit()
                 logger.info("END background Facebook sync: no customers (%.2fs)", time.time() - t0)
                 return
 
             imported, updated = import_facebook_messages(messages)
+            save_facebook_sync_cursors(checkpoint_updates, organization_id)
             # A snapshot failure must not mark an already committed import as failed.
             try:
                 write_customer_snapshot()
             except Exception:
                 logger.exception('Could not write customer snapshot')
             if job:
-                job.status = 'success'
+                job.status = 'warning' if sync_warnings else 'success'
                 job.imported = imported
                 job.updated = updated
                 job.message = f'Đã đồng bộ {imported} khách mới và cập nhật {updated} khách.'
+                if sync_warnings:
+                    job.message += '; một số Page lỗi: ' + ', '.join(sync_warnings)
+                job.progress_message = job.message[:300]
+                job.progress_total = max(job.progress_current, 1)
+                job.progress_current = job.progress_total
                 job.finished_at = datetime.utcnow()
                 db.session.commit()
             logger.info("END background Facebook sync: imported=%d updated=%d (%.2fs)",
@@ -3010,8 +6191,79 @@ def _run_facebook_sync(job_id=None):
                 if job:
                     job.status = 'error'
                     job.message = f'Đồng bộ thất bại: {exc}'
+                    job.progress_message = job.message
                     job.finished_at = datetime.utcnow()
                     db.session.commit()
+
+
+def next_local_facebook_sync_time(now=None):
+    now = now or datetime.now()
+    next_run = now.replace(
+        hour=(now.hour // 3) * 3, minute=0, second=0, microsecond=0,
+    )
+    if next_run <= now:
+        next_run += timedelta(hours=3)
+    return next_run
+
+
+def run_scheduled_facebook_sync():
+    with app.app_context():
+        organization_id = default_organization_id()
+        if not get_facebook_token():
+            logger.warning('Scheduled Facebook sync skipped: no Facebook token configured.')
+            return
+
+        active_job = SyncJob.query.filter(
+            SyncJob.organization_id == organization_id,
+            SyncJob.status.in_(('queued', 'running')),
+        ).first()
+        if active_job:
+            logger.info('Scheduled Facebook sync skipped: job %s is still active.', active_job.id)
+            return
+
+        job = SyncJob(
+            id=str(uuid.uuid4()),
+            organization_id=organization_id,
+            status='queued',
+            message='Đồng bộ Facebook tự động mỗi 3 giờ...',
+        )
+        db.session.add(job)
+        db.session.commit()
+        job_id = job.id
+
+    _run_facebook_sync(job_id)
+
+
+_local_facebook_scheduler_lock = threading.Lock()
+_local_facebook_scheduler_started = False
+
+
+def _local_facebook_scheduler_loop():
+    while True:
+        next_run = next_local_facebook_sync_time()
+        delay = max((next_run - datetime.now()).total_seconds(), 0)
+        logger.info('Next scheduled Facebook sync at %s local time.', next_run.isoformat())
+        time.sleep(delay)
+        try:
+            run_scheduled_facebook_sync()
+        except Exception:
+            logger.exception('Scheduled Facebook sync could not start.')
+
+
+def start_local_facebook_scheduler():
+    global _local_facebook_scheduler_started
+    if celery is not None or os.environ.get('CRM_ENABLE_LOCAL_FACEBOOK_SCHEDULER') != '1':
+        return
+    with _local_facebook_scheduler_lock:
+        if _local_facebook_scheduler_started:
+            return
+        scheduler_thread = threading.Thread(
+            target=_local_facebook_scheduler_loop,
+            name='facebook-sync-scheduler',
+            daemon=True,
+        )
+        scheduler_thread.start()
+        _local_facebook_scheduler_started = True
 
 
 if celery:
@@ -3068,6 +6320,9 @@ def sync_facebook_status():
         return {'running': False, 'result': None, 'message': ''}
     return {'running': job.status in ('queued', 'running'), 'result': job.status,
             'message': job.message or '', 'imported': job.imported, 'updated': job.updated,
+            'progress_current': job.progress_current or 0,
+            'progress_total': job.progress_total or 0,
+            'progress_message': job.progress_message or job.message or '',
             'started_at': job.started_at.isoformat() if job.started_at else None,
             'finished_at': job.finished_at.isoformat() if job.finished_at else None}
 
@@ -3367,3 +6622,4 @@ if __name__ == '__main__':
     app.run(debug=True)
 else:
     init_db()
+    start_local_facebook_scheduler()

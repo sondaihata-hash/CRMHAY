@@ -1,0 +1,92 @@
+{% extends 'base.html' %}
+{% block content %}
+  <div class="section-header">
+    <div>
+      <p class="kpi-label mb-2">Báo cáo khách hàng</p>
+      <h1 class="page-title">Thống kê khách hàng</h1>
+      <p class="text-secondary mt-2 mb-0">Số khách hàng được tạo mới theo từng khoảng thời gian.</p>
+    </div>
+    <a class="btn secondary-btn" href="{{ url_for('index') }}">Quay lại Tổng quan</a>
+  </div>
+
+  <div class="row g-3 mb-4">
+    <div class="col-sm-6">
+      <div class="kpi-card">
+        <div class="kpi-label">Tổng khách hàng</div>
+        <div class="kpi-value">{{ '{:,.0f}'.format(customer_count) }}</div>
+      </div>
+    </div>
+    <div class="col-sm-6">
+      <div class="kpi-card">
+        <div class="kpi-label">Khách mới trong khoảng</div>
+        <div class="kpi-value">{{ '{:,.0f}'.format(period_customer_count) }}</div>
+        <div class="small text-secondary mt-1">{{ interval_label }}</div>
+      </div>
+    </div>
+  </div>
+
+  <nav class="toolbar mb-4" aria-label="Khoảng thời gian thống kê khách hàng">
+    {% for option, label in period_options.items() %}
+      <a class="btn {{ 'primary-btn' if period == option else 'secondary-btn' }}"
+         href="{{ url_for('customer_statistics', period=option, start=start_value, end=end_value) }}"
+         {% if period == option %}aria-current="page"{% endif %}>Theo {{ label|lower }}</a>
+    {% endfor %}
+  </nav>
+
+  <form class="panel p-3 mb-4 row g-3 align-items-end" method="get" action="{{ url_for('customer_statistics') }}">
+    <input type="hidden" name="period" value="{{ period }}">
+    <div class="col-sm-4">
+      <label class="form-label" for="customer-stats-start">Từ ngày</label>
+      <input class="form-control" id="customer-stats-start" type="date" name="start" value="{{ start_value }}" required>
+    </div>
+    <div class="col-sm-4">
+      <label class="form-label" for="customer-stats-end">Đến ngày</label>
+      <input class="form-control" id="customer-stats-end" type="date" name="end" value="{{ end_value }}" required>
+    </div>
+    <div class="col-sm-4 d-flex gap-2">
+      <button class="btn primary-btn" type="submit">Xem thống kê</button>
+      <a class="btn secondary-btn" href="{{ url_for('customer_statistics', period=period) }}">Đặt lại</a>
+    </div>
+  </form>
+
+  <section class="panel table-card">
+    <div class="customer-list-toolbar">
+      <span>Khách hàng mới theo {{ period_label|lower }}</span>
+      <span class="text-secondary">{{ interval_label }}</span>
+    </div>
+    <div class="customer-chart-scroll">
+      <div class="customer-bar-chart" role="img" aria-label="Biểu đồ cột khách hàng mới theo {{ period_label|lower }}">
+        {% for bucket in buckets %}
+          <div class="customer-bar-column" title="{{ bucket.label }}: {{ bucket.count }} khách hàng mới">
+            <span class="customer-bar-count">{{ '{:,.0f}'.format(bucket.count) }}</span>
+            <div class="customer-bar-track">
+              <div class="customer-bar{% if not bucket.count %} customer-bar-zero{% endif %}"
+                   style="height: {{ bucket.bar_height }}%"></div>
+            </div>
+            <span class="customer-bar-label">{{ bucket.chart_label }}</span>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead>
+          <tr>
+            <th scope="col">Thời gian</th>
+            <th scope="col" class="text-end">Khách hàng mới</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for bucket in buckets %}
+            <tr>
+              <th scope="row">{{ bucket.label }}</th>
+              <td class="text-end fw-semibold">{{ '{:,.0f}'.format(bucket.count) }}</td>
+            </tr>
+          {% else %}
+            <tr><td colspan="2" class="text-center text-secondary py-4">Chưa có dữ liệu khách hàng trong khoảng thời gian này.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}

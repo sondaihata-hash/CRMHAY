@@ -1,0 +1,486 @@
+import hashlib
+import hmac
+import json
+import uuid
+
+from app import (
+    Customer,
+    AuditLog,
+    FacebookInboxConversation,
+    FacebookInboxMessage,
+    FacebookInboxPage,
+    MessageLog,
+    Setting,
+    User,
+    app,
+    db,
+    default_organization_id,
+    sync_facebook_inbox,
+)
+from auth_helpers import csrf_token, login_admin
+from werkzeug.security import generate_password_hash
+
+
+def create_inbox_fixture():
+    suffix = uuid.uuid4().hex
+    with app.app_context():
+        organization_id = default_organization_id()
+        sales = User(
+            username=f'inbox_sales_{suffix}',
+            password_hash=generate_password_hash('SalesPass123!'),
+            role='sales',
+            organization_id=organization_id,
+        )
+        customer = Customer(
+            name=f'Inbox Customer {suffix}',
+            facebook_id=f'PSID_{suffix}',
+            organization_id=organization_id,
+            source='facebook',
+        )
+        db.session.add_all([sales, customer])
+        db.session.flush()
+        page = FacebookInboxPage(
+            organization_id=organization_id,
+            page_id=f'PAGE_{suffix}',
+            page_name='CRM HAY Page',
+        )
+        conversation = FacebookInboxConversation(
+            organization_id=organization_id,
+            page_id=page.page_id,
+            page_name=page.page_name,
+            conversation_id=f'CONV_{suffix}',
+            participant_id=customer.facebook_id,
+            participant_name=customer.name,
+            customer_id=customer.id,
+            last_message_text='Xin chào',
+        )
+        db.session.add_all([page, conversation])
+        db.session.commit()
+        return {
+            'organization_id': organization_id,
+            'sales_id': sales.id,
+            'sales_username': sales.username,
+            'customer_id': customer.id,
+            'page_id': page.page_id,
+            'conversation_id': conversation.id,
+            'page_name': page.page_name,
+            'participant_id': customer.facebook_id,
+        }
+
+
+def cleanup_inbox_fixture(fixture):
+    with app.app_context():
+        db.session.query(AuditLog).filter(db.or_(
+            AuditLog.actor_user_id == fixture['sales_id'],
+            db.and_(
+                AuditLog.resource_type == 'FacebookInboxConversation',
+                AuditLog.resource_id == str(fixture['conversation_id']),
+            ),
+        )).delete(synchronize_session=False)
+        conversation = db.session.get(
+            FacebookInboxConversation, fixture['conversation_id'],
+        )
+        if conversation:
+            FacebookInboxMessage.query.filter_by(
+                inbox_conversation_id=conversation.id,
+            ).delete(synchronize_session=False)
+            db.session.delete(conversation)
+        MessageLog.query.filter_by(customer_id=fixture['customer_id']).delete(
+            synchronize_session=False,
+        )
+        db.session.query(FacebookInboxPage).filter_by(
+            organization_id=fixture['organization_id'],
+            page_id=fixture['page_id'],
+        ).delete(synchronize_session=False)
+        customer = db.session.get(Customer, fixture['customer_id'])
+        if customer:
+            db.session.delete(customer)
+        sales = db.session.get(User, fixture['sales_id'])
+        if sales:
+            db.session.delete(sales)
+        db.session.commit()
+
+
+def test_facebook_inbox_requires_login_and_renders_three_panel_view():
+    anonymous = app.test_client().get('/messages')
+    assert anonymous.status_code == 302
+
+    client = login_admin(app.test_client())
+    response = client.get('/messages')
+
+    assert response.status_code == 200
+    assert 'Hộp thư' in response.get_data(as_text=True)
+    assert 'Đồng bộ hộp thư' in response.get_data(as_text=True)
+    assert 'Cấu hình Messenger' in response.get_data(as_text=True)
+
+
+def test_facebook_inbox_sync_imports_conversations_and_messages(monkeypatch):
+    suffix = uuid.uuid4().hex
+    page_id = f'SYNC_PAGE_{suffix}'
+    message_id = f'SYNC_MESSAGE_{suffix}'
+    organization_id = None
+    with app.app_context():
+        organization_id = default_organization_id()
+    page = {'id': page_id, 'name': 'Shop Page', 'access_token': 'test-token'}
+    conversation_id = None
+    customer_id = None
+    raw_conversation = {
+        'id': f'SYNC_CONV_{suffix}',
+        'participants': {'data': [
+            {'id': page_id, 'name': 'Shop Page'},
+            {'id': f'SYNC_PSID_{suffix}', 'name': 'Facebook User'},
+        ]},
+        'messages': {'data': [{
+            'id': message_id,
+            'from': {'id': f'SYNC_PSID_{suffix}', 'name': 'Facebook User'},
+            'message': 'Tôi cần báo giá',
+            'created_time': '2026-01-02T03:04:05+0000',
+        }]},
+    }
+
+    monkeypatch.setattr('app.get_facebook_inbox_pages', lambda: [page])
+    monkeypatch.setattr(
+        'app.fetch_facebook_json',
+        lambda endpoint, token, params=None: {'data': [raw_conversation]},
+    )
+    try:
+        with app.app_context():
+            imported, pages = sync_facebook_inbox(organization_id)
+            conversation = FacebookInboxConversation.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+            ).one()
+            message = FacebookInboxMessage.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+                external_message_id=message_id,
+            ).one()
+            assert imported == 1
+            assert pages == [{'id': page_id, 'name': 'Shop Page'}]
+            assert conversation.customer.name == 'Facebook User'
+            assert conversation.last_message_text == 'Tôi cần báo giá'
+            assert message.direction == 'incoming'
+            assert message.message_text == 'Tôi cần báo giá'
+            customer_id = conversation.customer_id
+            conversation_id = conversation.id
+    finally:
+        with app.app_context():
+            FacebookInboxMessage.query.filter_by(page_id=page_id).delete(
+                synchronize_session=False,
+            )
+            conversation = db.session.get(FacebookInboxConversation, conversation_id)
+            if conversation:
+                db.session.delete(conversation)
+            db.session.query(FacebookInboxPage).filter_by(page_id=page_id).delete(
+                synchronize_session=False,
+            )
+            customer = db.session.get(Customer, customer_id)
+            if customer:
+                db.session.delete(customer)
+            db.session.commit()
+
+
+def test_sales_only_see_assigned_facebook_conversations_and_admin_can_assign():
+    fixture = create_inbox_fixture()
+    try:
+        admin_client = login_admin(app.test_client())
+        token = csrf_token(admin_client, '/messages')
+        assigned = admin_client.patch(
+            f"/api/messenger/conversations/{fixture['conversation_id']}",
+            json={'assigned_user_id': fixture['sales_id']},
+            headers={'X-CSRF-Token': token},
+        )
+        assert assigned.status_code == 200
+
+        sales_client = app.test_client()
+        response = sales_client.post(
+            '/login',
+            data={
+                'username': fixture['sales_username'],
+                'password': 'SalesPass123!',
+            },
+        )
+        assert response.status_code == 302
+        visible = sales_client.get('/api/messenger/conversations')
+        assert visible.status_code == 200
+        assert [
+            item['id'] for item in visible.json['conversations']
+        ] == [fixture['conversation_id']]
+
+        forbidden = sales_client.patch(
+            f"/api/messenger/conversations/{fixture['conversation_id']}",
+            json={'assigned_user_id': None},
+            headers={'X-CSRF-Token': csrf_token(sales_client, '/messages')},
+        )
+        assert forbidden.status_code == 403
+    finally:
+        cleanup_inbox_fixture(fixture)
+
+
+def test_facebook_webhook_verifies_signature_and_deduplicates_messages(monkeypatch):
+    fixture = create_inbox_fixture()
+    suffix = uuid.uuid4().hex
+    app_secret = f'app-secret-{suffix}'
+    verify_token = f'verify-token-{suffix}'
+    monkeypatch.setenv('FACEBOOK_APP_SECRET', app_secret)
+    monkeypatch.setenv('FACEBOOK_WEBHOOK_VERIFY_TOKEN', verify_token)
+
+    client = app.test_client()
+    try:
+        verified = client.get(
+            '/webhooks/facebook',
+            query_string={
+                'hub.mode': 'subscribe',
+                'hub.verify_token': verify_token,
+                'hub.challenge': 'challenge-123',
+            },
+        )
+        assert verified.status_code == 200
+        assert verified.get_data(as_text=True) == 'challenge-123'
+
+        body = json.dumps({
+            'object': 'page',
+            'entry': [{
+                'id': fixture['page_id'],
+                'messaging': [{
+                    'sender': {'id': fixture['participant_id']},
+                    'recipient': {'id': fixture['page_id']},
+                    'timestamp': 1767323045000,
+                    'message': {
+                        'mid': f'WEBHOOK_MESSAGE_{suffix}',
+                        'text': 'Khách vừa gửi tin',
+                    },
+                }],
+            }],
+        }, separators=(',', ':')).encode('utf-8')
+        signature = 'sha256=' + hmac.new(
+            app_secret.encode('utf-8'), body, hashlib.sha256,
+        ).hexdigest()
+
+        first = client.post(
+            '/webhooks/facebook',
+            data=body,
+            content_type='application/json',
+            headers={'X-Hub-Signature-256': signature},
+        )
+        duplicate = client.post(
+            '/webhooks/facebook',
+            data=body,
+            content_type='application/json',
+            headers={'X-Hub-Signature-256': signature},
+        )
+        assert first.status_code == 200
+        assert duplicate.status_code == 200
+        with app.app_context():
+            message_count = FacebookInboxMessage.query.filter_by(
+                organization_id=fixture['organization_id'],
+                page_id=fixture['page_id'],
+                external_message_id=f'WEBHOOK_MESSAGE_{suffix}',
+            ).count()
+            conversation = db.session.get(
+                FacebookInboxConversation, fixture['conversation_id'],
+            )
+            assert message_count == 1
+            assert conversation.is_unread is True
+            assert conversation.last_message_text == 'Khách vừa gửi tin'
+    finally:
+        with app.app_context():
+            FacebookInboxMessage.query.filter(
+                FacebookInboxMessage.external_message_id.like('WEBHOOK_MESSAGE_%'),
+                FacebookInboxMessage.page_id == fixture['page_id'],
+            ).delete(synchronize_session=False)
+            conversation = db.session.get(
+                FacebookInboxConversation, fixture['conversation_id'],
+            )
+            if conversation:
+                conversation.is_unread = False
+                conversation.last_message_text = 'Xin chào'
+            db.session.commit()
+        cleanup_inbox_fixture(fixture)
+
+
+def test_facebook_send_uses_server_token_and_persists_only_after_success(monkeypatch):
+    fixture = create_inbox_fixture()
+    token = f'private-token-{uuid.uuid4().hex}'
+    captured = {}
+    monkeypatch.setattr(
+        'app.get_facebook_inbox_pages',
+        lambda: [{
+            'id': fixture['page_id'],
+            'name': fixture['page_name'],
+            'access_token': token,
+        }],
+    )
+
+    def fake_send(endpoint, access_token, payload):
+        captured['endpoint'] = endpoint
+        captured['token'] = access_token
+        captured['payload'] = payload
+        return {'message_id': f'SENT_{uuid.uuid4().hex}'}
+
+    monkeypatch.setattr('app.post_facebook_json', fake_send)
+    client = login_admin(app.test_client())
+    csrf = csrf_token(client, '/messages')
+    try:
+        sent = client.post(
+            f"/api/messenger/conversations/{fixture['conversation_id']}/send",
+            data={'message': 'Xin chào bạn'},
+            headers={'X-CSRF-Token': csrf},
+        )
+        assert sent.status_code == 200
+        assert sent.json['message_id'].startswith('SENT_')
+        assert token not in sent.get_data(as_text=True)
+        assert captured['endpoint'] == f"{fixture['page_id']}/messages"
+        assert captured['token'] == token
+        assert captured['payload']['recipient']['id'] == fixture['participant_id']
+        with app.app_context():
+            assert FacebookInboxMessage.query.filter_by(
+                organization_id=fixture['organization_id'],
+                page_id=fixture['page_id'],
+                inbox_conversation_id=fixture['conversation_id'],
+                direction='outgoing',
+                message_text='Xin chào bạn',
+            ).count() == 1
+    finally:
+        cleanup_inbox_fixture(fixture)
+
+
+def test_facebook_send_failure_does_not_create_local_success(monkeypatch):
+    fixture = create_inbox_fixture()
+    monkeypatch.setattr(
+        'app.get_facebook_inbox_pages',
+        lambda: [{
+            'id': fixture['page_id'],
+            'name': fixture['page_name'],
+            'access_token': 'test-token',
+        }],
+    )
+
+    def failed_send(*args, **kwargs):
+        raise ValueError('Token Facebook hết hạn.')
+
+    monkeypatch.setattr('app.post_facebook_json', failed_send)
+    client = login_admin(app.test_client())
+    csrf = csrf_token(client, '/messages')
+    try:
+        response = client.post(
+            f"/api/messenger/conversations/{fixture['conversation_id']}/send",
+            data={'message': 'Tin không được gửi'},
+            headers={'X-CSRF-Token': csrf},
+        )
+        assert response.status_code == 502
+        assert 'hết hạn' in response.json['error']
+        with app.app_context():
+            assert FacebookInboxMessage.query.filter_by(
+                inbox_conversation_id=fixture['conversation_id'],
+                direction='outgoing',
+            ).count() == 0
+    finally:
+        cleanup_inbox_fixture(fixture)
+
+
+def test_facebook_secret_values_are_hidden_on_settings_and_edit_pages():
+    suffix = uuid.uuid4().hex
+    secret_value = f'private-app-secret-{suffix}'
+    key = f'FACEBOOK_TEST_APP_SECRET_{suffix}'
+    with app.app_context():
+        setting = Setting(
+            organization_id=default_organization_id(),
+            key=key,
+            value=secret_value,
+        )
+        db.session.add(setting)
+        db.session.commit()
+        setting_id = setting.id
+
+    client = login_admin(app.test_client())
+    try:
+        settings_response = client.get('/settings')
+        messenger_settings_response = client.get('/messages/settings')
+        edit_response = client.get(f'/settings/{setting_id}/edit')
+        assert settings_response.status_code == 200
+        assert messenger_settings_response.status_code == 200
+        assert edit_response.status_code == 200
+        assert 'Meta App Secret' not in settings_response.get_data(as_text=True)
+        assert 'Cấu hình webhook' in messenger_settings_response.get_data(as_text=True)
+        assert secret_value not in settings_response.get_data(as_text=True)
+        assert secret_value not in messenger_settings_response.get_data(as_text=True)
+        assert secret_value not in edit_response.get_data(as_text=True)
+
+        updated = client.post(
+            f'/settings/{setting_id}/edit',
+            data={
+                'value': '',
+                'description': 'hidden',
+                '_csrf_token': csrf_token(client, '/settings'),
+            },
+        )
+        assert updated.status_code == 302
+        with app.app_context():
+            persisted = db.session.get(Setting, setting_id)
+            assert persisted.value == secret_value
+    finally:
+        with app.app_context():
+            db.session.query(Setting).filter_by(id=setting_id).delete(
+                synchronize_session=False,
+            )
+            db.session.commit()
+
+
+def test_facebook_inbox_sync_requires_csrf():
+    client = login_admin(app.test_client())
+    response = client.post('/api/messenger/sync', json={})
+    assert response.status_code == 400
+    assert 'CSRF' in response.get_data(as_text=True)
+
+
+def test_facebook_inbox_rejects_non_object_json_payloads():
+    fixture = create_inbox_fixture()
+    client = login_admin(app.test_client())
+    csrf = csrf_token(client, '/messages')
+    try:
+        sync_response = client.post(
+            '/api/messenger/sync',
+            json=['unexpected'],
+            headers={'X-CSRF-Token': csrf},
+        )
+        update_response = client.patch(
+            f"/api/messenger/conversations/{fixture['conversation_id']}",
+            json=['unexpected'],
+            headers={'X-CSRF-Token': csrf},
+        )
+        assert sync_response.status_code == 400
+        assert update_response.status_code == 400
+    finally:
+        cleanup_inbox_fixture(fixture)
+
+
+def test_opening_thread_does_not_clear_unread_until_explicitly_marked_read():
+    fixture = create_inbox_fixture()
+    with app.app_context():
+        conversation = db.session.get(
+            FacebookInboxConversation, fixture['conversation_id'],
+        )
+        conversation.is_unread = True
+        db.session.commit()
+    client = login_admin(app.test_client())
+    csrf = csrf_token(client, '/messages')
+    try:
+        opened = client.get(
+            f"/api/messenger/conversations/{fixture['conversation_id']}",
+        )
+        assert opened.json['conversation']['is_unread'] is True
+        with app.app_context():
+            assert db.session.get(
+                FacebookInboxConversation, fixture['conversation_id'],
+            ).is_unread is True
+
+        marked = client.patch(
+            f"/api/messenger/conversations/{fixture['conversation_id']}",
+            json={'is_unread': False},
+            headers={'X-CSRF-Token': csrf},
+        )
+        assert marked.status_code == 200
+        assert marked.json['conversation']['is_unread'] is False
+    finally:
+        cleanup_inbox_fixture(fixture)

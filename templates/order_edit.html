@@ -1,0 +1,78 @@
+{% extends 'base.html' %}
+{% block content %}
+  <div class="section-header">
+    <div>
+      <p class="kpi-label mb-2">Chỉnh sửa đơn hàng</p>
+      <h1 class="page-title">{{ order.code }}</h1>
+    </div>
+    <a class="btn secondary-btn" href="{{ url_for('order_document', order_id=order.id) }}">Quay lại đơn hàng</a>
+  </div>
+
+  <form method="post" class="panel p-4">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <p><strong>Khách hàng:</strong> {{ order.customer.name }}</p>
+    <div class="row g-3 mb-4">
+      <div class="col-md-4">
+        <label class="form-label" for="order-status">Trạng thái</label>
+        <select class="form-select" id="order-status" name="status">
+          {% for status in order_statuses %}
+            <option value="{{ status }}" {% if order.status == status %}selected{% endif %}>{{ status }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-8">
+        <label class="form-label" for="delivery-address">Địa chỉ giao hàng</label>
+        <input class="form-control" id="delivery-address" name="delivery_address" value="{{ order.delivery_address or '' }}">
+      </div>
+    </div>
+
+    <div class="table-responsive">
+      <table class="table align-middle" id="order-edit-items">
+        <thead>
+          <tr><th>Mã hàng</th><th>Sản phẩm</th><th>ĐVT</th><th>Số lượng</th><th>Đơn giá</th><th></th></tr>
+        </thead>
+        <tbody>
+          {% for item in order.items %}
+            <tr>
+              <td><input class="form-control" name="product_code" value="{{ item.product_code or '' }}"></td>
+              <td><input class="form-control" name="product_name" value="{{ item.product_name }}" required></td>
+              <td><input class="form-control" name="unit" value="{{ item.unit or '' }}"></td>
+              <td><input class="form-control" name="quantity" type="number" min="0" step="0.01" value="{{ item.quantity }}" required></td>
+              <td><input class="form-control" name="unit_price" type="number" min="0" step="any" value="{{ item.unit_price }}" required></td>
+              <td><button class="btn btn-sm btn-outline-danger" type="button" onclick="this.closest('tr').remove()" aria-label="Xóa dòng hàng">Xóa</button></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <button class="btn btn-sm btn-outline-secondary mb-3" type="button" onclick="addOrderEditItem()">+ Thêm sản phẩm</button>
+
+    <div class="row g-3 mb-3">
+      <div class="col-md-4">
+        <label class="form-label" for="discount-amount">Chiết khấu</label>
+        <input class="form-control" id="discount-amount" name="discount_amount" type="number" min="0" step="any" value="{{ order.discount_amount or 0 }}">
+      </div>
+      <div class="col-md-4">
+        <label class="form-label" for="vat-amount">VAT</label>
+        <input class="form-control" id="vat-amount" name="vat_amount" type="number" min="0" step="any" value="{{ order.vat_amount or 0 }}">
+      </div>
+      <div class="col-md-4">
+        <label class="form-label" for="paid-amount">Khách đã thanh toán</label>
+        <input class="form-control" id="paid-amount" name="paid_amount" type="number" min="0" step="any" value="{{ order.paid_amount or 0 }}">
+      </div>
+    </div>
+    <label class="form-label" for="order-note">Ghi chú</label>
+    <textarea class="form-control mb-3" id="order-note" name="note" rows="3">{{ order.note or '' }}</textarea>
+    <label class="form-label" for="payment-details">Thông tin thanh toán</label>
+    <input class="form-control mb-4" id="payment-details" name="payment_details" value="{{ order.payment_details or '' }}">
+    <button class="btn primary-btn" type="submit">Lưu thay đổi</button>
+  </form>
+
+  <script>
+    function addOrderEditItem() {
+      const row = document.createElement('tr');
+      row.innerHTML = `<td><input class="form-control" name="product_code"></td><td><input class="form-control" name="product_name" required></td><td><input class="form-control" name="unit"></td><td><input class="form-control" name="quantity" type="number" min="0" step="0.01" value="1" required></td><td><input class="form-control" name="unit_price" type="number" min="0" step="any" value="0" required></td><td><button class="btn btn-sm btn-outline-danger" type="button" onclick="this.closest('tr').remove()" aria-label="Xóa dòng hàng">Xóa</button></td>`;
+      document.querySelector('#order-edit-items tbody').appendChild(row);
+    }
+  </script>
+{% endblock %}

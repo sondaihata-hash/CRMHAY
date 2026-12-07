@@ -2,6 +2,25 @@
 
 Hướng dẫn chi tiết deploy CRM lên Render và cấu hình domain `crmhay.cloud`.
 
+## Tự động triển khai lên máy Windows
+
+Workflow `.github/workflows/ci.yml` chạy kiểm thử backend trên mọi lần push và
+pull request. Khi push lên `main`, nếu kiểm thử thành công, workflow triển khai
+đến máy Windows qua self-hosted GitHub Actions runner. Máy phải đang bật và
+runner phải hoạt động; runner được chạy dưới cùng tài khoản Windows có cấu hình
+các biến môi trường production `DATABASE_URL` (PostgreSQL) và `CRM_SECRET_KEY`.
+Không đưa các giá trị bí mật vào workflow hoặc Git.
+
+Runner cần có các nhãn `self-hosted`, `Windows`, `X64` và `crmhay-production`.
+Trên máy Windows, đặt runner tại `%USERPROFILE%\actions-runner` và thêm
+`run.cmd` vào Startup của tài khoản production để runner kế thừa cấu hình môi
+trường của tài khoản đó. Runner chỉ chạy khi tài khoản đã đăng nhập; máy phải
+bật và có kết nối mạng. Script `scripts/deploy_windows.ps1` cài dependencies,
+giữ nguyên thư mục `instance`, sao lưu phiên bản ứng dụng hiện tại, khởi động
+Waitress và chỉ xóa bản sao lưu sau khi `/readyz` trả HTTP 200; nếu triển khai
+lỗi, script khôi phục phiên bản trước. Cần đăng ký và khởi động runner một lần
+trước khi workflow có thể triển khai.
+
 ## Bước 1: Deploy lên Render
 
 > Bản `render.yaml` chỉ tạo Web Service để tương thích Render Free. Hãy dùng
@@ -73,6 +92,59 @@ trong Environment. CRM lấy 25 cuộc hội thoại mỗi lượt gọi API đ�
 liệu lớn; các tin nhắn trong từng hội thoại vẫn được phân trang đầy đủ. Nếu cần
 giới hạn một lần chạy vì quota Facebook, đặt `FACEBOOK_SYNC_API_CALL_LIMIT`
 (từ 1 đến 10.000; mặc định 10.000).
+
+### Hộp thư Facebook Messenger
+
+CRM có trang **Tin nhắn** để đọc hội thoại, trả lời bằng chữ hoặc ảnh/PDF, tìm
+kiếm, phân công Sales, gắn nhãn và quản lý trạng thái hội thoại. Tin nhắn mới
+được nhận qua Meta Webhooks; trình duyệt làm mới dữ liệu hộp thư nội bộ mỗi 12
+giây. Lịch sử đồng bộ ban đầu lấy tối đa 500 hội thoại mỗi lần và tối đa 25 tin
+gần nhất trong mỗi hội thoại. Phân công, nhãn, trạng thái và đã đọc/chưa đọc là
+thông tin quản lý riêng trong CRM.
+
+1. Đảm bảo máy chủ CRM đã có Page Access Token hoặc System User Token trong
+   cấu hình hệ thống (Environment hoặc cài đặt token hiện có), không phải tại
+   trang thông tin công ty. Meta yêu cầu Page token với các quyền phù hợp, gồm
+   `pages_messaging`, `pages_show_list`, `pages_manage_metadata`,
+   `pages_read_engagement` và quyền phụ thuộc `business_management`; người dùng
+   cấp quyền cũng cần tác vụ Page `MESSAGING` và `MODERATE`.
+2. Vào **Tin nhắn → Cấu hình Messenger**. Nhập Meta App Secret và Verify Token
+   rồi lưu. Bí mật được ẩn trong giao diện; nếu cấu hình cùng tên trong
+   Environment thì Environment được ưu tiên.
+3. Vào **Tin nhắn** và bấm **Đồng bộ hộp thư** để liên kết các Page hiện có và
+   tải lịch sử gần nhất.
+4. Trong Meta App Dashboard, cấu hình Webhooks với Callback URL hiển thị trong
+   trang Cấu hình Messenger, dùng đúng Verify Token đã lưu, chọn đối tượng Page và đăng ký ít
+   nhất các trường `messages`, `messaging_postbacks` và `message_reads`. Bật
+   ứng dụng ở chế độ Live và hoàn tất quyền/duyệt ứng dụng cần thiết để nhận
+   tin từ khách hàng thực tế.
+
+CRM mặc định dùng Graph API `v27.0`; có thể đổi bằng biến môi trường
+`FACEBOOK_GRAPH_API_VERSION`. Tin gửi đi dùng loại `RESPONSE`: khách phải là
+người khởi tạo hội thoại và phần lớn trường hợp chỉ được trả lời trong cửa sổ
+nhắn tin 24 giờ (một số tương tác quảng cáo có thể mở cửa sổ khác). Nếu Meta
+từ chối do quyền, token hoặc chính sách thời gian, CRM sẽ hiển thị lỗi API thay
+vì báo gửi thành công. Tệp gửi đi hỗ trợ JPG, PNG, GIF, WebP và PDF, tối đa
+7 MB; gửi tệp và lời nhắn chữ thành hai tin riêng.
+
+### Kết nối thanh toán PayOS cho đơn hàng
+
+Thêm các biến môi trường sau vào dịch vụ CRM:
+
+```text
+PAYOS_CLIENT_ID=<Client ID từ PayOS>
+PAYOS_API_KEY=<API Key từ PayOS>
+PAYOS_WEBHOOK_SECRET=<Checksum Key của PayOS>
+```
+
+`PAYOS_CHECKSUM_KEY` cũng được hỗ trợ thay cho `PAYOS_WEBHOOK_SECRET`. Không
+dùng API Key làm checksum key. Đặt URL webhook trong cấu hình PayOS thành
+`https://<domain-CRM>/api/payos/webhook`. Sau khi ứng dụng chạy lại, trang chi
+tiết đơn hàng có thể tạo liên kết PayOS và mã QR; PayOS gửi webhook đã ký để
+CRM tự cập nhật trạng thái thanh toán. Trang thanh toán theo token là công khai,
+không yêu cầu khách đăng nhập. Khi sửa số tiền đơn đang có liên kết chờ thanh
+toán, CRM sẽ yêu cầu PayOS hủy liên kết cũ trước; nếu PayOS không xác nhận, việc
+sửa được dừng để tránh sai lệch công nợ. Không chia sẻ các giá trị bí mật này.
 
 ### 1.5 Đặt lại mật khẩu Admin trên Render Free
 

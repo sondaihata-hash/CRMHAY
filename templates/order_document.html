@@ -1,1 +1,140 @@
-{% extends 'base.html' %}{% block content %}<div class="toolbar mb-3"><a class="btn success-btn" href="/orders/{{ order.id }}/export.pdf">Tải PDF</a><button class="btn secondary-btn" onclick="window.print()">In</button></div><div class="panel p-4" style="max-width:850px;margin:auto;border:1px solid #555;color:#111"><small>CÔNG TY CỔ PHẦN SƠN IHATA VIỆT NAM<br>Địa chỉ: 4 Phan Huy Ích, Phường 15, Gò Vấp, TP. Hồ Chí Minh</small><h4 class="text-center mt-3">ĐƠN ĐẶT HÀNG</h4><div class="row"><div class="col-7">Tên khách hàng: <b>{{ order.customer.name }}</b><br>Địa chỉ: {{ order.delivery_address or '—' }}<br>Điện thoại: {{ order.customer.phone or '—' }}<br>Email: {{ order.customer.email or '—' }}</div><div class="col-5">Ngày: {{ order.created_at.strftime('%d/%m/%Y') }}<br>Số: {{ order.code }}<br>Loại tiền: VND</div></div><table class="table table-bordered mt-3"><thead><tr><th>STT</th><th>Tên hàng</th><th>ĐVT</th><th>SL</th><th>Đơn giá</th><th>Thành tiền</th></tr></thead><tbody>{% for item in order.items %}<tr><td>{{ loop.index }}</td><td>{{ item.product_name }}</td><td>{{ item.unit }}</td><td>{{ item.quantity }}</td><td>{{ '{:,.0f}'.format(item.unit_price) }}</td><td>{{ '{:,.0f}'.format(item.quantity * item.unit_price) }}</td></tr>{% endfor %}</tbody></table><div class="text-end">Chiết khấu: {{ '{:,.0f}'.format(order.discount_amount) }} đ<br>VAT: {{ '{:,.0f}'.format(order.vat_amount) }} đ<br><b>TỔNG THANH TOÁN: {{ '{:,.0f}'.format(order.total_amount) }} đ</b></div><p class="mt-3">Ghi chú: {{ order.note or '—' }}<br>Thông tin thanh toán: {{ order.payment_details or '—' }}</p><div class="row text-center mt-5"><div class="col-4">Người lập</div><div class="col-4">Kế toán trưởng</div><div class="col-4">Khách hàng</div></div></div>{% endblock %}
+{% extends 'base.html' %}
+{% block content %}
+  <div class="toolbar mb-3">
+    <a class="btn success-btn" href="{{ url_for('export_order_pdf', order_id=order.id) }}">Tải PDF</a>
+    <button class="btn secondary-btn" type="button" onclick="window.print()">In</button>
+    <a class="btn btn-outline-secondary" href="{{ url_for('edit_order', order_id=order.id) }}">Sửa đơn</a>
+    <a class="btn btn-outline-secondary" href="{{ url_for('recreate_order', order_id=order.id) }}">Tạo lại đơn</a>
+    <form method="post" action="{{ url_for('send_order_to_production', order_id=order.id) }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-warning" type="submit">{% if order.production_sent_at %}Gửi lại sản xuất{% else %}Gửi sản xuất{% endif %}</button>
+    </form>
+    <form method="post" action="{{ url_for('delete_order', order_id=order.id) }}" onsubmit="return confirm('Bạn có chắc muốn xóa đơn {{ order.code }}?')">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-outline-danger" type="submit">Xóa đơn</button>
+    </form>
+    {% if can_view_order_commission %}
+      <form method="post" action="{{ url_for('upload_order_commission_cost_image', order_id=order.id) }}" enctype="multipart/form-data" class="d-inline">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <label class="btn btn-success mb-0" for="commission-cost-image">Tải ảnh giá vốn</label>
+        <input class="visually-hidden" id="commission-cost-image" name="cost_image" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Chọn ảnh đơn giá vốn" required onchange="this.form.submit()">
+      </form>
+    {% endif %}
+  </div>
+  {% if order.production_sent_at %}
+    <p class="text-secondary">Đã gửi sản xuất {{ order.production_sent_at.strftime('%d/%m/%Y %H:%M') }}.</p>
+  {% endif %}
+  <div class="panel p-4" style="max-width:850px;margin:auto;border:1px solid #555;color:#111">
+    <small>CÔNG TY CỔ PHẦN SƠN IHATA VIỆT NAM<br>Địa chỉ: 4 Phan Huy Ích, Phường 15, Gò Vấp, TP. Hồ Chí Minh</small>
+    <h4 class="text-center mt-3">ĐƠN ĐẶT HÀNG</h4>
+    <div class="row">
+      <div class="col-7">
+        Tên khách hàng: <b>{{ order.customer.name }}</b><br>
+        Địa chỉ: {{ order.delivery_address or '—' }}<br>
+        Điện thoại: {{ order.customer.phone or '—' }}<br>
+        Email: {{ order.customer.email or '—' }}
+      </div>
+      <div class="col-5">
+        Ngày: {{ order.created_at.strftime('%d/%m/%Y') }}<br>
+        Số: {{ order.code }}<br>
+        Trạng thái: {{ order.status }}<br>
+        Loại tiền: VND
+      </div>
+    </div>
+    <table class="table table-bordered mt-3">
+      <thead><tr><th>STT</th><th>Mã hàng</th><th>Tên hàng</th><th>ĐVT</th><th>SL</th><th>Đơn giá</th><th>Thành tiền</th></tr></thead>
+      <tbody>
+        {% for item in order.items %}
+          <tr>
+            <td>{{ loop.index }}</td>
+            <td>{{ item.product_code or '—' }}</td>
+            <td>{{ item.product_name }}</td>
+            <td>{{ item.unit or '—' }}</td>
+            <td>{{ item.quantity }}</td>
+            <td>{{ '{:,.0f}'.format(item.unit_price) }}</td>
+            <td>{{ '{:,.0f}'.format(item.quantity * item.unit_price) }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div class="text-end">
+      Chiết khấu: {{ '{:,.0f}'.format(order.discount_amount) }} đ<br>
+      VAT: {{ '{:,.0f}'.format(order.vat_amount) }} đ<br>
+      Đã thanh toán: {{ '{:,.0f}'.format(order.paid_amount or 0) }} đ<br>
+      <b>TỔNG THANH TOÁN: {{ '{:,.0f}'.format(order.total_amount) }} đ</b>
+    </div>
+    <p class="mt-3">Ghi chú: {{ order.note or '—' }}<br>Thông tin thanh toán: {{ order.payment_details or '—' }}</p>
+    {% if order.payment %}
+      <div class="mt-4 p-3 border rounded text-center">
+        <h5>Thanh toán trực tuyến</h5>
+        {% if order.payment.status == 'paid' %}
+          <p class="text-success mb-2">Đã thanh toán {{ '{:,.0f}'.format(order.payment.amount) }} đ
+            {% if order.payment.payment_method == 'payos' %}qua PayOS{% endif %}.</p>
+        {% elif order.payment.status == 'cancelled' %}
+          <p class="text-secondary mb-2">Liên kết thanh toán trước đã hết hiệu lực.</p>
+        {% else %}
+          <p class="mb-2">Trạng thái: Đang chờ thanh toán · {{ '{:,.0f}'.format(order.payment.amount) }} đ</p>
+          {% if qr_image %}
+            <img src="{{ qr_image }}" alt="Mã QR thanh toán PayOS" width="220" height="220">
+          {% endif %}
+          {% if order.payment.checkout_url %}
+            <p><a href="{{ order.payment.checkout_url }}" target="_blank" rel="noopener noreferrer">Mở thanh toán PayOS</a></p>
+          {% endif %}
+        {% endif %}
+        {% if customer_payment_url %}
+          <p class="mb-0"><a href="{{ customer_payment_url }}" target="_blank" rel="noopener noreferrer">Mở trang thanh toán dành cho khách</a></p>
+        {% endif %}
+      </div>
+    {% endif %}
+    <div class="row text-center mt-5">
+      <div class="col-4">Người lập</div>
+      <div class="col-4">Kế toán trưởng</div>
+      <div class="col-4">Khách hàng</div>
+    </div>
+  </div>
+  {% if can_view_order_commission %}
+    <section class="panel p-4 mt-3 commission-summary" aria-labelledby="order-commission-title">
+      <div class="d-flex justify-content-between align-items-start gap-3 flex-wrap">
+        <div>
+          <p class="kpi-label mb-2">Tính hoa hồng</p>
+          <h2 class="section-title mb-1" id="order-commission-title">
+            {% if commission_summary.commission is not none %}
+              {{ '{:,.0f}'.format(commission_summary.commission) }} đ
+            {% elif commission_estimate.commission is not none %}
+              Tạm tính {{ '{:,.0f}'.format(commission_estimate.commission) }} đ
+            {% else %}
+              Chưa đủ điều kiện
+            {% endif %}
+          </h2>
+          {% if commission_summary.status == 'calculated' %}
+            <p class="small text-secondary mb-0">Lãi sau chiết khấu, không gồm VAT.</p>
+          {% elif commission_summary.status == 'overridden' %}
+            <p class="small text-secondary mb-0">Hoa hồng do Admin điều chỉnh.</p>
+          {% elif commission_summary.status == 'not_completed' %}
+            <p class="small text-warning mb-0">{% if commission_estimate.commission is not none %}Đây là mức tạm tính; hoa hồng được ghi nhận khi đơn hoàn tất.{% else %}Chuyển đơn sang “Hoàn tất” và bổ sung giá vốn để tính hoa hồng.{% endif %}</p>
+          {% elif commission_summary.status == 'not_fully_paid' %}
+            <p class="small text-warning mb-0">{% if commission_estimate.commission is not none %}Đây là mức tạm tính; cần thu đủ tiền để ghi nhận hoa hồng.{% else %}Cần ghi nhận đủ tiền thanh toán và bổ sung giá vốn để tính hoa hồng.{% endif %}</p>
+          {% elif commission_summary.status == 'missing_sales' %}
+            <p class="small text-warning mb-0">Đơn chưa được gắn Sales phụ trách.</p>
+          {% else %}
+            <p class="small text-warning mb-0">Thiếu giá vốn ở {{ commission_summary.missing_items }} dòng hàng.</p>
+          {% endif %}
+        </div>
+        <a class="btn btn-sm secondary-btn" href="{{ url_for('commission_order_detail', order_id=order.id) }}">Chi tiết hoa hồng →</a>
+      </div>
+    </section>
+  {% endif %}
+  {% if not order.payment or order.payment.status != 'paid' %}
+    <form class="mt-3 text-center" method="post" action="{{ url_for('create_order_payment', order_id=order.id) }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-success" type="submit">
+        {% if order.payment and order.payment.status == 'pending' %}Mở / tạo mã QR PayOS{% else %}Tạo mã QR thanh toán PayOS{% endif %}
+      </button>
+    </form>
+  {% endif %}
+  <style>
+    @media print {
+      .commission-summary { display: none !important; }
+    }
+  </style>
+{% endblock %}

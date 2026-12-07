@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% block content %}
+  <div class="section-header">
+    <div>
+      <p class="kpi-label mb-2">Đơn hàng {{ order.code }}</p>
+      <h1 class="page-title">Nội dung gửi sản xuất</h1>
+    </div>
+    <a class="btn secondary-btn" href="{{ url_for('order_document', order_id=order.id) }}">Quay lại đơn hàng</a>
+  </div>
+  <section class="panel p-4 mx-auto" style="max-width:760px">
+    <p class="text-secondary">Nội dung chỉ gồm mã đơn, sản phẩm và ghi chú sản xuất; không gồm tên khách, số điện thoại, địa chỉ hay giá tiền.</p>
+    <textarea id="production-message" class="form-control" rows="12" readonly>{{ production_message }}</textarea>
+    <div class="toolbar mt-3">
+      <button class="btn primary-btn" type="button" onclick="copyProductionMessage(this)">Sao chép nội dung</button>
+      <a class="btn success-btn" href="https://zalo.me" target="_blank" rel="noopener noreferrer">Mở Zalo</a>
+      <span id="copy-status" role="status" aria-live="polite"></span>
+    </div>
+  </section>
+  <script>
+    async function copyProductionMessage(button) {
+      const message = document.getElementById('production-message');
+      const status = document.getElementById('copy-status');
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(message.value);
+        } else {
+          message.select();
+          if (!document.execCommand('copy')) throw new Error('Clipboard copy command failed');
+        }
+        status.textContent = 'Đã sao chép nội dung gửi sản xuất.';
+        status.className = 'text-success';
+        button.textContent = 'Đã sao chép';
+      } catch (error) {
+        status.textContent = 'Không sao chép được. Hãy chọn và sao chép nội dung trong khung.';
+        status.className = 'text-danger';
+      }
+    }
+  </script>
+{% endblock %}

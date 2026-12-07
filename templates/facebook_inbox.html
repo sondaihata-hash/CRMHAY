@@ -1,0 +1,463 @@
+{% extends 'base.html' %}
+{% block content %}
+<style>
+  .inbox-head { display:flex; align-items:center; justify-content:space-between; gap:1rem; margin-bottom:1rem; }
+  .inbox-layout { display:grid; grid-template-columns:minmax(245px,310px) minmax(0,1fr) 255px; height:calc(100vh - 225px); min-height:560px; overflow:hidden; }
+  .inbox-sidebar,.inbox-thread,.inbox-details { min-width:0; background:#fff; }
+  .inbox-sidebar { border-right:1px solid #e2e8f0; display:flex; flex-direction:column; }
+  .inbox-thread { display:flex; flex-direction:column; border-right:1px solid #e2e8f0; }
+  .inbox-details { overflow-y:auto; }
+  .inbox-section { padding:1rem; border-bottom:1px solid #e2e8f0; }
+  .inbox-list { overflow-y:auto; flex:1; }
+  .inbox-conversation { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid #f1f5f9; padding:.9rem 1rem; background:#fff; color:#172033; }
+  .inbox-conversation:hover,.inbox-conversation.active { background:#eff6ff; }
+  .inbox-conversation.unread .inbox-name { font-weight:700; }
+  .inbox-name { font-weight:600; }
+  .inbox-preview { color:#64748b; font-size:.84rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .inbox-time { color:#94a3b8; font-size:.72rem; white-space:nowrap; }
+  .inbox-thread-head { display:flex; align-items:center; justify-content:space-between; gap:.75rem; padding:.85rem 1rem; border-bottom:1px solid #e2e8f0; }
+  .inbox-thread-messages { flex:1; overflow-y:auto; padding:1rem; background:#f7f9fc; }
+  .inbox-empty { color:#64748b; text-align:center; padding:2rem 1rem; }
+  .inbox-message { display:flex; margin:.65rem 0; }
+  .inbox-message.outgoing { justify-content:flex-end; }
+  .inbox-bubble { max-width:min(78%,560px); padding:.65rem .85rem; border-radius:1rem; background:#fff; border:1px solid #e2e8f0; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .inbox-message.outgoing .inbox-bubble { background:#1877f2; border-color:#1877f2; color:#fff; }
+  .inbox-attachment { display:block; margin-top:.4rem; max-width:250px; }
+  .inbox-attachment img { max-width:100%; max-height:220px; border-radius:.6rem; }
+  .inbox-compose { padding:.85rem 1rem; border-top:1px solid #e2e8f0; background:#fff; }
+  .inbox-compose textarea { resize:vertical; min-height:66px; }
+  .inbox-details .form-label { font-size:.82rem; font-weight:600; }
+  .inbox-detail-value { font-size:.9rem; overflow-wrap:anywhere; }
+  .inbox-tag { display:inline-block; margin:.15rem; padding:.2rem .5rem; border-radius:1rem; background:#eaf2ff; color:#1d4ed8; font-size:.75rem; }
+  @media(max-width:1050px) { .inbox-layout { grid-template-columns:minmax(230px,290px) minmax(0,1fr); } .inbox-details { display:none; } }
+  @media(max-width:700px) {
+    .inbox-layout { display:block; height:calc(100vh - 210px); min-height:520px; }
+    .inbox-sidebar,.inbox-thread { height:100%; }
+    .inbox-thread { display:none; }
+    .inbox-layout.show-thread .inbox-sidebar { display:none; }
+    .inbox-layout.show-thread .inbox-thread { display:flex; }
+    .inbox-thread-head { padding:.65rem; }
+    .inbox-thread-messages { padding:.65rem; }
+    .inbox-bubble { max-width:88%; }
+  }
+</style>
+
+<div class="inbox-head">
+  <div>
+    <p class="kpi-label mb-1">Facebook Messenger</p>
+    <h1 class="page-title mb-0">Hộp thư</h1>
+  </div>
+  <div class="d-flex gap-2 align-items-center">
+    {% if is_admin %}<a class="btn btn-sm secondary-btn" href="{{ url_for('facebook_messenger_settings') }}">Cấu hình Messenger</a>{% endif %}
+    <select id="inbox-page" class="form-select form-select-sm" aria-label="Chọn Facebook Page" style="max-width:220px">
+      <option value="">Tất cả Page</option>
+    </select>
+    {% if is_admin %}<button id="inbox-sync" class="btn btn-sm primary-btn" type="button">Đồng bộ hộp thư</button>{% endif %}
+  </div>
+</div>
+<div id="inbox-alert" class="alert alert-warning py-2 d-none" role="status"></div>
+<input id="inbox-csrf" name="_csrf_token" type="hidden" value="{{ csrf_value }}">
+<div id="inbox-layout" class="panel inbox-layout">
+  <aside class="inbox-sidebar">
+    <div class="inbox-section">
+      <input id="inbox-search" class="form-control form-control-sm mb-2" placeholder="Tìm khách hoặc nội dung" aria-label="Tìm hội thoại">
+      <select id="inbox-status" class="form-select form-select-sm" aria-label="Lọc trạng thái">
+        <option value="open">Đang mở</option>
+        <option value="closed">Đã đóng</option>
+        <option value="unread">Chưa đọc</option>
+        <option value="all">Tất cả hội thoại</option>
+      </select>
+    </div>
+    <div id="inbox-conversations" class="inbox-list">
+      <div class="inbox-empty">Đang tải hội thoại…</div>
+    </div>
+  </aside>
+
+  <main class="inbox-thread">
+    <div class="inbox-thread-head">
+      <div class="d-flex align-items-center gap-2 min-w-0">
+        <button id="inbox-back" class="btn btn-sm btn-outline-secondary d-md-none" type="button" aria-label="Quay lại danh sách">‹</button>
+        <div class="min-w-0">
+          <div id="thread-name" class="fw-bold text-truncate">Chọn một hội thoại</div>
+          <div id="thread-page" class="small text-secondary text-truncate"></div>
+        </div>
+      </div>
+      <button id="thread-status" class="btn btn-sm btn-outline-secondary" type="button" disabled>Đóng hội thoại</button>
+    </div>
+    <div id="inbox-messages" class="inbox-thread-messages">
+      <div class="inbox-empty">Chọn hội thoại bên trái để xem lịch sử tin nhắn.</div>
+    </div>
+    <form id="inbox-send" class="inbox-compose">
+      <div class="d-flex gap-2 align-items-start">
+        <textarea id="inbox-message" class="form-control" maxlength="2000" placeholder="Nhập tin nhắn…" aria-label="Nội dung tin nhắn" disabled></textarea>
+        <button id="inbox-send-button" class="btn btn-primary" type="submit" disabled>Gửi</button>
+      </div>
+      <div class="d-flex justify-content-between align-items-center gap-2 mt-2">
+        <input id="inbox-attachment" name="attachment" class="form-control form-control-sm" type="file" accept="image/jpeg,image/png,image/gif,image/webp,application/pdf" aria-label="Chọn ảnh hoặc PDF" disabled>
+        <span class="small text-secondary text-nowrap">Ảnh/PDF tối đa 7 MB; gửi riêng với tin chữ</span>
+      </div>
+      <div class="small text-secondary mt-2">Chỉ trả lời hội thoại do khách khởi tạo; Meta thường giới hạn cửa sổ phản hồi 24 giờ.</div>
+    </form>
+  </main>
+
+  <aside class="inbox-details">
+    <div class="inbox-section">
+      <h2 class="h6 fw-bold mb-3">Thông tin khách hàng</h2>
+      <div id="detail-name" class="inbox-detail-value fw-semibold">Chưa chọn khách</div>
+      <div id="detail-page" class="small text-secondary mt-1"></div>
+      <div id="detail-psid" class="small text-secondary mt-1"></div>
+      <a id="detail-customer-link" class="btn btn-sm btn-outline-primary mt-3 d-none" href="#">Mở hồ sơ CRM</a>
+    </div>
+    {% if is_admin %}
+    <div class="inbox-section">
+      <label class="form-label" for="detail-assignee">Sales phụ trách</label>
+      <select id="detail-assignee" class="form-select form-select-sm" disabled>
+        <option value="">Chưa phân công</option>
+        {% for sales_user in sales_users %}
+          <option value="{{ sales_user.id }}">{{ sales_user.username }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% endif %}
+    <div class="inbox-section">
+      <div class="d-flex justify-content-between align-items-center">
+        <label class="form-label mb-0" for="detail-labels">Nhãn</label>
+        <button id="detail-save-labels" class="btn btn-sm btn-link p-0" type="button" disabled>Lưu</button>
+      </div>
+      <input id="detail-labels" class="form-control form-control-sm mt-2" placeholder="Ưu tiên, Báo giá…" disabled>
+      <div id="detail-label-list" class="mt-2"></div>
+    </div>
+    <div class="inbox-section">
+      <button id="detail-unread" class="btn btn-sm btn-outline-secondary w-100" type="button" disabled>Đánh dấu chưa đọc</button>
+    </div>
+  </aside>
+</div>
+
+<script>
+(() => {
+  const isAdmin = {{ 'true' if is_admin else 'false' }};
+  const csrf = document.getElementById('inbox-csrf').value;
+  const layout = document.getElementById('inbox-layout');
+  const pageSelect = document.getElementById('inbox-page');
+  const conversationList = document.getElementById('inbox-conversations');
+  const messagesPanel = document.getElementById('inbox-messages');
+  const alertBox = document.getElementById('inbox-alert');
+  let conversations = [];
+  let selectedId = null;
+  let currentConversation = null;
+  let busy = false;
+
+  function showError(message) {
+    alertBox.textContent = message;
+    alertBox.classList.remove('d-none');
+  }
+  function clearError() {
+    alertBox.textContent = '';
+    alertBox.classList.add('d-none');
+  }
+  async function requestJson(url, options = {}) {
+    const headers = new Headers(options.headers || {});
+    headers.set('X-CSRF-Token', csrf);
+    if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const response = await fetch(url, {...options, headers});
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `Lỗi máy chủ (${response.status}).`);
+    return result;
+  }
+  function formatTime(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleString('vi-VN', {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'});
+  }
+  function addText(parent, tag, className, value) {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    element.textContent = value || '';
+    parent.appendChild(element);
+    return element;
+  }
+  function renderConversationList() {
+    conversationList.replaceChildren();
+    if (!conversations.length) {
+      addText(conversationList, 'div', 'inbox-empty', 'Chưa có hội thoại. Admin hãy đồng bộ hộp thư và kiểm tra quyền Page.');
+      return;
+    }
+    conversations.forEach((conversation) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'inbox-conversation' +
+        (conversation.is_unread ? ' unread' : '') +
+        (conversation.id === selectedId ? ' active' : '');
+      const top = document.createElement('div');
+      top.className = 'd-flex justify-content-between gap-2';
+      addText(top, 'span', 'inbox-name text-truncate', conversation.customer_name);
+      addText(top, 'span', 'inbox-time', formatTime(conversation.last_message_at));
+      button.appendChild(top);
+      addText(button, 'div', 'inbox-preview mt-1', conversation.last_message_text || conversation.page_name);
+      const meta = document.createElement('div');
+      meta.className = 'd-flex justify-content-between small text-secondary mt-1';
+      addText(meta, 'span', 'text-truncate', conversation.page_name);
+      if (conversation.assigned_username) addText(meta, 'span', 'ms-2', conversation.assigned_username);
+      button.appendChild(meta);
+      button.addEventListener('click', () => openConversation(conversation.id));
+      conversationList.appendChild(button);
+    });
+  }
+  function renderMessages(items) {
+    messagesPanel.replaceChildren();
+    if (!items.length) {
+      addText(messagesPanel, 'div', 'inbox-empty', 'Chưa có tin nhắn được đồng bộ trong hội thoại này.');
+      return;
+    }
+    items.forEach((message) => {
+      const row = document.createElement('div');
+      row.className = `inbox-message ${message.direction === 'outgoing' ? 'outgoing' : 'incoming'}`;
+      const bubble = document.createElement('div');
+      bubble.className = 'inbox-bubble';
+      if (message.text) addText(bubble, 'div', '', message.text);
+      (message.attachments || []).forEach((attachment) => {
+        const url = attachment.url;
+        if (url && /^https:\/\//i.test(url)) {
+          const link = document.createElement('a');
+          link.href = url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.className = 'inbox-attachment';
+          if (attachment.type === 'image') {
+            const image = document.createElement('img');
+            image.src = url;
+            image.alt = attachment.name || 'Ảnh đính kèm';
+            link.appendChild(image);
+          } else {
+            link.textContent = attachment.name || 'Mở tệp đính kèm';
+          }
+          bubble.appendChild(link);
+        } else {
+          addText(bubble, 'div', 'small inbox-attachment', attachment.name || 'Tệp đã gửi');
+        }
+      });
+      addText(bubble, 'div', 'small opacity-75 mt-1', formatTime(message.created_at));
+      row.appendChild(bubble);
+      messagesPanel.appendChild(row);
+    });
+    messagesPanel.scrollTop = messagesPanel.scrollHeight;
+  }
+  function renderDetails(conversation) {
+    document.getElementById('thread-name').textContent = conversation.customer_name;
+    document.getElementById('thread-page').textContent = conversation.page_name;
+    document.getElementById('detail-name').textContent = conversation.customer_name;
+    document.getElementById('detail-page').textContent = conversation.page_name;
+    document.getElementById('detail-psid').textContent = conversation.participant_id || '';
+    const customerLink = document.getElementById('detail-customer-link');
+    if (conversation.customer_id) {
+      customerLink.href = `/customers/${conversation.customer_id}`;
+      customerLink.classList.remove('d-none');
+    } else {
+      customerLink.classList.add('d-none');
+    }
+    const statusButton = document.getElementById('thread-status');
+    statusButton.disabled = false;
+    statusButton.textContent = conversation.status === 'closed' ? 'Mở lại hội thoại' : 'Đóng hội thoại';
+    document.getElementById('detail-unread').disabled = false;
+    document.getElementById('detail-unread').textContent =
+      conversation.is_unread ? 'Đánh dấu đã đọc' : 'Đánh dấu chưa đọc';
+    const labels = document.getElementById('detail-labels');
+    labels.disabled = false;
+    labels.value = (conversation.labels || []).join(', ');
+    document.getElementById('detail-save-labels').disabled = false;
+    const labelList = document.getElementById('detail-label-list');
+    labelList.replaceChildren();
+    (conversation.labels || []).forEach((label) => addText(labelList, 'span', 'inbox-tag', label));
+    const assignment = document.getElementById('detail-assignee');
+    if (assignment) {
+      assignment.disabled = false;
+      assignment.value = conversation.assigned_user_id || '';
+    }
+    document.getElementById('inbox-message').disabled = false;
+    document.getElementById('inbox-attachment').disabled = false;
+    document.getElementById('inbox-send-button').disabled = false;
+  }
+  function clearThread() {
+    selectedId = null;
+    currentConversation = null;
+    document.getElementById('thread-name').textContent = 'Chọn một hội thoại';
+    document.getElementById('thread-page').textContent = '';
+    document.getElementById('detail-name').textContent = 'Chưa chọn khách';
+    document.getElementById('detail-page').textContent = '';
+    document.getElementById('detail-psid').textContent = '';
+    document.getElementById('detail-customer-link').classList.add('d-none');
+    document.getElementById('thread-status').disabled = true;
+    document.getElementById('detail-unread').disabled = true;
+    document.getElementById('detail-save-labels').disabled = true;
+    document.getElementById('detail-labels').disabled = true;
+    document.getElementById('detail-labels').value = '';
+    document.getElementById('detail-label-list').replaceChildren();
+    const assignmentSelect = document.getElementById('detail-assignee');
+    if (assignmentSelect) {
+      assignmentSelect.disabled = true;
+      assignmentSelect.value = '';
+    }
+    document.getElementById('inbox-message').disabled = true;
+    document.getElementById('inbox-attachment').disabled = true;
+    document.getElementById('inbox-send-button').disabled = true;
+    messagesPanel.replaceChildren();
+    addText(messagesPanel, 'div', 'inbox-empty', 'Chọn hội thoại bên trái để xem lịch sử tin nhắn.');
+  }
+  async function loadPages() {
+    const result = await requestJson('/api/messenger/pages');
+    pageSelect.replaceChildren();
+    const all = document.createElement('option');
+    all.value = '';
+    all.textContent = 'Tất cả Page';
+    pageSelect.appendChild(all);
+    result.pages.forEach((page) => {
+      const option = document.createElement('option');
+      option.value = page.id;
+      option.textContent = page.name;
+      pageSelect.appendChild(option);
+    });
+  }
+  async function loadConversations() {
+    const params = new URLSearchParams();
+    if (pageSelect.value) params.set('page_id', pageSelect.value);
+    params.set('status', document.getElementById('inbox-status').value);
+    const search = document.getElementById('inbox-search').value.trim();
+    if (search) params.set('q', search);
+    const result = await requestJson(`/api/messenger/conversations?${params}`);
+    conversations = result.conversations;
+    renderConversationList();
+    if (selectedId && !conversations.some((item) => item.id === selectedId)) {
+      clearThread();
+    }
+  }
+  async function openConversation(id) {
+    try {
+      clearError();
+      selectedId = id;
+      const result = await requestJson(`/api/messenger/conversations/${id}`);
+      let conversation = result.conversation;
+      if (conversation.is_unread) {
+        const markedRead = await requestJson(`/api/messenger/conversations/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({is_unread: false}),
+        });
+        conversation = markedRead.conversation;
+      }
+      currentConversation = conversation;
+      renderDetails(conversation);
+      renderMessages(result.messages);
+      layout.classList.add('show-thread');
+      await loadConversations();
+    } catch (error) {
+      showError(error.message);
+    }
+  }
+  async function updateConversation(changes) {
+    if (!selectedId) return;
+    const result = await requestJson(`/api/messenger/conversations/${selectedId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(changes),
+    });
+    currentConversation = result.conversation;
+    renderDetails(currentConversation);
+    await loadConversations();
+  }
+  async function refreshInbox() {
+    if (busy) return;
+    busy = true;
+    try {
+      await loadConversations();
+      if (selectedId) {
+        const result = await requestJson(`/api/messenger/conversations/${selectedId}`);
+        currentConversation = result.conversation;
+        renderDetails(currentConversation);
+        renderMessages(result.messages);
+      }
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      busy = false;
+    }
+  }
+
+  pageSelect.addEventListener('change', () => { clearThread(); refreshInbox(); });
+  document.getElementById('inbox-status').addEventListener('change', () => { clearThread(); refreshInbox(); });
+  let searchTimer;
+  document.getElementById('inbox-search').addEventListener('input', () => {
+    window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(refreshInbox, 250);
+  });
+  document.getElementById('thread-status').addEventListener('click', async () => {
+    try {
+      await updateConversation({status: currentConversation.status === 'closed' ? 'open' : 'closed'});
+    } catch (error) { showError(error.message); }
+  });
+  document.getElementById('detail-unread').addEventListener('click', async () => {
+    try { await updateConversation({is_unread: !currentConversation.is_unread}); }
+    catch (error) { showError(error.message); }
+  });
+  document.getElementById('detail-save-labels').addEventListener('click', async () => {
+    try {
+      const labels = document.getElementById('detail-labels').value.split(',').map((item) => item.trim()).filter(Boolean);
+      await updateConversation({labels});
+    } catch (error) { showError(error.message); }
+  });
+  const assignment = document.getElementById('detail-assignee');
+  if (assignment) assignment.addEventListener('change', async () => {
+    try {
+      await updateConversation({assigned_user_id: assignment.value ? Number(assignment.value) : null});
+    } catch (error) { showError(error.message); }
+  });
+  document.getElementById('inbox-send').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!selectedId) return;
+    const form = new FormData();
+    form.set('message', document.getElementById('inbox-message').value);
+    const file = document.getElementById('inbox-attachment').files[0];
+    if (file) form.set('attachment', file);
+    const button = document.getElementById('inbox-send-button');
+    button.disabled = true;
+    try {
+      clearError();
+      await requestJson(`/api/messenger/conversations/${selectedId}/send`, {
+        method: 'POST',
+        body: form,
+      });
+      document.getElementById('inbox-message').value = '';
+      document.getElementById('inbox-attachment').value = '';
+      await openConversation(selectedId);
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  document.getElementById('inbox-back').addEventListener('click', () => layout.classList.remove('show-thread'));
+  const syncButton = document.getElementById('inbox-sync');
+  if (syncButton) syncButton.addEventListener('click', async () => {
+    syncButton.disabled = true;
+    syncButton.textContent = 'Đang đồng bộ…';
+    try {
+      clearError();
+      await requestJson('/api/messenger/sync', {
+        method: 'POST',
+        body: JSON.stringify({page_id: pageSelect.value}),
+      });
+      await loadPages();
+      await refreshInbox();
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      syncButton.disabled = false;
+      syncButton.textContent = 'Đồng bộ hộp thư';
+    }
+  });
+
+  loadPages().then(refreshInbox).catch((error) => showError(error.message));
+  window.setInterval(refreshInbox, 12000);
+})();
+</script>
+{% endblock %}
