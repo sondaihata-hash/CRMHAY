@@ -1116,6 +1116,120 @@ def test_facebook_sync_recovery_replaces_stale_progress_message():
             db.session.commit()
 
 
+def test_facebook_sync_persists_each_customer_before_fetching_next_page():
+    import unittest.mock as mock
+    from app import (
+        Customer, FacebookPageSyncState, FacebookSyncCursor, SyncJob,
+        _run_facebook_sync, db, default_organization_id,
+    )
+
+    suffix = uuid.uuid4().hex
+    page_id = f'PAGE_STREAM_{suffix}'
+    first_conversation_id = f'CONV_STREAM_FIRST_{suffix}'
+    second_conversation_id = f'CONV_STREAM_SECOND_{suffix}'
+    first_customer_id = f'CUSTOMER_STREAM_FIRST_{suffix}'
+    second_customer_id = f'CUSTOMER_STREAM_SECOND_{suffix}'
+    job_id = str(uuid.uuid4())
+    with app.app_context():
+        organization_id = default_organization_id()
+        db.session.add(SyncJob(
+            id=job_id,
+            organization_id=organization_id,
+            status='queued',
+            message='Queued for streaming test',
+        ))
+        db.session.commit()
+
+    def conversation(conversation_id, customer_id, phone):
+        return {
+            'id': conversation_id,
+            'participants': {'data': [
+                {'id': page_id, 'name': 'Streaming Page'},
+                {'id': customer_id, 'name': customer_id},
+            ]},
+            'messages': {'data': [{
+                'id': f'MESSAGE_{customer_id}',
+                'from': {'id': customer_id, 'name': customer_id},
+                'message': f'Liên hệ {phone}',
+                'created_time': '2026-08-03T10:00:00+0000',
+            }]},
+        }
+
+    first_conversation = conversation(
+        first_conversation_id, first_customer_id, '0912345678',
+    )
+    second_conversation = conversation(
+        second_conversation_id, second_customer_id, '0987654321',
+    )
+
+    def fake_fetch(endpoint, token, extra_params=None):
+        if endpoint == f'{page_id}/conversations':
+            return {
+                'data': [first_conversation],
+                'paging': {'next': 'stream-next-page'},
+            }
+        if endpoint == 'stream-next-page':
+            customer = Customer.query.filter_by(
+                organization_id=organization_id,
+                facebook_id=first_customer_id,
+            ).one()
+            assert customer.phone == '0912345678'
+            cursor = FacebookSyncCursor.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+                conversation_id=first_conversation_id,
+            ).one()
+            assert cursor.last_message_id == f'MESSAGE_{first_customer_id}'
+            return {'data': [second_conversation], 'paging': {}}
+        raise AssertionError(f'Unexpected Facebook API request: {endpoint}')
+
+    try:
+        with mock.patch('app.fetch_all_facebook_pages', return_value=[{
+            'id': page_id, 'name': 'Streaming Page', 'access_token': 'tok',
+        }]), \
+             mock.patch(
+                 'app.resolve_page_access_tokens',
+                 side_effect=lambda token, pages: pages,
+             ), \
+             mock.patch('app.fetch_facebook_json', side_effect=fake_fetch), \
+             mock.patch('app.API_RATE_DELAY', 0), \
+             mock.patch.dict('os.environ', {
+                 'FACEBOOK_PAGE_ACCESS_TOKEN': 'tok',
+                 'FACEBOOK_SYSTEM_USER_ACCESS_TOKEN': '',
+             }, clear=False):
+            _run_facebook_sync(job_id)
+
+        with app.app_context():
+            job = SyncJob.query.filter_by(id=job_id).one()
+            assert job.status == 'success'
+            assert job.imported == 2
+            assert Customer.query.filter_by(
+                organization_id=organization_id,
+                facebook_id=second_customer_id,
+            ).one()
+            state = FacebookPageSyncState.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+            ).one()
+            assert state.latest_conversation_id == first_conversation_id
+    finally:
+        with app.app_context():
+            Customer.query.filter(
+                Customer.organization_id == organization_id,
+                Customer.facebook_id.in_([first_customer_id, second_customer_id]),
+            ).delete(synchronize_session=False)
+            FacebookSyncCursor.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+            ).delete(synchronize_session=False)
+            FacebookPageSyncState.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+            ).delete(synchronize_session=False)
+            SyncJob.query.filter_by(id=job_id).delete()
+            db.session.commit()
+
+
 def test_facebook_sync_skips_page_with_persistent_server_error():
     from urllib.error import HTTPError
     import unittest.mock as mock

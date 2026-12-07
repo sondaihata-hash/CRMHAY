@@ -1338,7 +1338,7 @@ def should_fetch_facebook_profiles():
     }
 
 
-def import_facebook_messages(messages):
+def import_facebook_messages(messages, commit=True):
     imported = 0
     updated = 0
     for item in messages:
@@ -1415,11 +1415,12 @@ def import_facebook_messages(messages):
             )
             customer.tags = payload['tags'] or customer.tags
             updated += 1
-    db.session.commit()
+    if commit:
+        db.session.commit()
     return imported, updated
 
 
-def save_facebook_sync_cursors(cursor_updates, organization_id=None):
+def save_facebook_sync_cursors(cursor_updates, organization_id=None, commit=True):
     if not cursor_updates:
         return
     organization_id = organization_id or active_organization_id()
@@ -1454,7 +1455,8 @@ def save_facebook_sync_cursors(cursor_updates, organization_id=None):
         cursor.last_message_id = update.get('last_message_id') or cursor.last_message_id
         cursor.last_message_at = update_time or cursor.last_message_at
         cursor.updated_at = now
-    db.session.commit()
+    if commit:
+        db.session.commit()
 
 
 def save_facebook_page_sync_states(state_updates, organization_id=None):
@@ -2029,7 +2031,8 @@ def new_messages_after_cursor(messages, last_message_id=None, last_message_at=No
 def fetch_managed_facebook_messages(
     max_pages=None, max_conversations_per_page=None, progress_callback=None,
     checkpoint_updates=None, organization_id=None, sync_warnings=None,
-    page_checkpoint_updates=None,
+    page_checkpoint_updates=None, conversation_callback=None,
+    page_checkpoint_callback=None,
 ):
     token = get_facebook_token()
     if not token:
@@ -2071,6 +2074,11 @@ def fetch_managed_facebook_messages(
 
     cursor_updates = []
     page_state_updates = []
+
+    def stage_cursor_update(update):
+        if conversation_callback is None or checkpoint_updates is not None:
+            cursor_updates.append(update)
+
     try:
         page_data = []
         try:
@@ -2097,6 +2105,7 @@ def fetch_managed_facebook_messages(
         page_limit, conversation_limit = get_facebook_sync_limits(max_pages, max_conversations_per_page)
 
         facebook_messages = []
+        total_collected = 0
         api_call_count = 0
         api_call_limit = get_facebook_api_call_limit()
         t_sync_start = time.time()
@@ -2223,28 +2232,30 @@ def fetch_managed_facebook_messages(
                     if message_next_url and not cursor_found:
                         page_messages_complete = False
                         continue
+                    cursor_update = None
                     if latest_message and conversation.get('id'):
                         latest_message_at = parse_facebook_message_time(
                             latest_message.get('created_time'),
                         )
                         if last_message_at and latest_message_at and latest_message_at < last_message_at:
-                            cursor_updates.append({
+                            cursor_update = {
                                 'page_id': page_id,
                                 'conversation_id': conversation['id'],
                                 'last_message_id': last_message_id,
                                 'last_message_at': last_message_at,
-                            })
+                            }
                         else:
-                            cursor_updates.append({
+                            cursor_update = {
                                 'page_id': page_id,
                                 'conversation_id': conversation['id'],
                                 'last_message_id': latest_message.get('id') or last_message_id,
                                 'last_message_at': latest_message_at or last_message_at,
-                            })
+                            }
                             cursors[cursor_key] = (
                                 latest_message.get('id') or last_message_id,
                                 latest_message_at or last_message_at,
                             )
+                        stage_cursor_update(cursor_update)
 
                     if progress_callback and (
                         total_scanned % 10 == 0
@@ -2254,12 +2265,16 @@ def fetch_managed_facebook_messages(
                             page_index + 1, len(pages_to_sync), total_scanned, page_name,
                         )
                     if not messages:
+                        if conversation_callback:
+                            conversation_callback(None, cursor_update)
                         continue
                     customer_messages = [
                         msg for msg in messages
                         if (msg.get('from') or {}).get('id') and (msg.get('from') or {}).get('id') != page_id
                     ]
                     if not customer_messages:
+                        if conversation_callback:
+                            conversation_callback(None, cursor_update)
                         continue
                     latest_customer_message = customer_messages[0]
                     sender = latest_customer_message.get('from', {})
@@ -2330,7 +2345,7 @@ def fetch_managed_facebook_messages(
 
                     message_count = len(messages)
 
-                    facebook_messages.append({
+                    customer_record = {
                         'name': customer_name,
                         'first_name': first_name,
                         'last_name': last_name,
@@ -2346,8 +2361,13 @@ def fetch_managed_facebook_messages(
                         'page_name': page_name,
                         'message_count': message_count,
                         'from_facebook_sync': True,
-                    })
+                    }
                     collected_for_page += 1
+                    total_collected += 1
+                    if conversation_callback:
+                        conversation_callback(customer_record, cursor_update)
+                    else:
+                        facebook_messages.append(customer_record)
 
                 if boundary_in_batch:
                     page_list_exhausted = True
@@ -2362,10 +2382,14 @@ def fetch_managed_facebook_messages(
                 next_url = next_page
 
             if page_list_exhausted and page_messages_complete:
-                page_state_updates.append({
+                page_state_update = {
                     'page_id': page_id,
                     'latest_conversation_id': first_conversation_id,
-                })
+                }
+                if page_checkpoint_callback is None or page_checkpoint_updates is not None:
+                    page_state_updates.append(page_state_update)
+                if page_checkpoint_callback:
+                    page_checkpoint_callback(page_state_update)
                 page_sync_states[page_id] = first_conversation_id
 
             logger.info(
@@ -2383,7 +2407,7 @@ def fetch_managed_facebook_messages(
                 break
 
         logger.info("END Facebook sync total=%d api_calls=%d time=%.2fs",
-                     len(facebook_messages), api_call_count, time.time() - t_sync_start)
+                     total_collected, api_call_count, time.time() - t_sync_start)
         if checkpoint_updates is not None:
             checkpoint_updates.extend(cursor_updates)
         if page_checkpoint_updates is not None:
@@ -6259,22 +6283,42 @@ def _run_facebook_sync(job_id=None):
 
             t0 = time.time()
             logger.info("START background Facebook sync")
-            checkpoint_updates = []
-            page_checkpoint_updates = []
+            imported = 0
+            updated = 0
+            customer_records_seen = 0
             sync_warnings = []
-            messages = fetch_managed_facebook_messages(
+
+            def persist_conversation(customer_record, cursor_update):
+                nonlocal imported, updated, customer_records_seen
+                if customer_record is not None:
+                    customer_records_seen += 1
+                    new_imported, new_updated = import_facebook_messages(
+                        [customer_record],
+                        commit=False,
+                    )
+                    imported += new_imported
+                    updated += new_updated
+                if cursor_update:
+                    save_facebook_sync_cursors(
+                        [cursor_update],
+                        organization_id,
+                        commit=False,
+                    )
+                if customer_record is not None or cursor_update:
+                    db.session.commit()
+
+            def persist_page_checkpoint(page_state):
+                save_facebook_page_sync_states([page_state], organization_id)
+
+            fetch_managed_facebook_messages(
                 *get_facebook_sync_limits(),
                 progress_callback=report_progress,
-                checkpoint_updates=checkpoint_updates,
                 organization_id=organization_id,
                 sync_warnings=sync_warnings,
-                page_checkpoint_updates=page_checkpoint_updates,
+                conversation_callback=persist_conversation,
+                page_checkpoint_callback=persist_page_checkpoint,
             )
-            if not messages and checkpoint_updates:
-                save_facebook_sync_cursors(checkpoint_updates, organization_id)
-            if not messages and page_checkpoint_updates:
-                save_facebook_page_sync_states(page_checkpoint_updates, organization_id)
-            if not messages:
+            if not customer_records_seen:
                 # Still refresh the recovery copy: an empty API result must
                 # never erase customers already stored in the database.
                 try:
@@ -6297,9 +6341,6 @@ def _run_facebook_sync(job_id=None):
                 logger.info("END background Facebook sync: no customers (%.2fs)", time.time() - t0)
                 return
 
-            imported, updated = import_facebook_messages(messages)
-            save_facebook_sync_cursors(checkpoint_updates, organization_id)
-            save_facebook_page_sync_states(page_checkpoint_updates, organization_id)
             # A snapshot failure must not mark an already committed import as failed.
             try:
                 write_customer_snapshot()

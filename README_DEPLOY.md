@@ -99,7 +99,8 @@ giới hạn một lần chạy vì quota Facebook, đặt `FACEBOOK_SYNC_API_CA
 Lần đầu CRM quét toàn bộ lịch sử trong giới hạn cấu hình và lưu hội thoại mới
 nhất làm mốc cho từng Page. Các lần sau quét hội thoại mới/được cập nhật cho tới
 mốc lần trước, rồi dừng; nếu Facebook không còn trả về mốc đó, CRM quét lại để
-thiết lập mốc mới.
+thiết lập mốc mới. Mỗi hội thoại được nhập khách hàng và lưu cursor ngay sau khi
+xử lý, không giữ toàn bộ kết quả của cả lượt quét trong bộ nhớ.
 
 ### Hộp thư Facebook Messenger
 
