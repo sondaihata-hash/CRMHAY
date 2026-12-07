@@ -31,10 +31,14 @@ def test_orders_list_keeps_order_actions_visible_on_small_screens():
         order_id = order.id
 
     try:
-        response = login_admin(app.test_client()).get('/orders')
+        client = login_admin(app.test_client())
+        response = client.get('/orders')
         html = response.get_data(as_text=True)
+        document = client.get(f'/orders/{order_id}')
+        document_html = document.get_data(as_text=True)
 
         assert response.status_code == 200
+        assert document.status_code == 200
         assert 'order-list-mobile d-md-none' in html
         assert 'orders-table-scroll d-none d-md-block' in html
         assert 'orders-action-column' in html
@@ -43,6 +47,10 @@ def test_orders_list_keeps_order_actions_visible_on_small_screens():
         assert 'white-space: nowrap;' in html
         assert f'href="/orders/{order_id}">Mở đơn</a>' in html
         assert f'id="mobile-order-status-{order_id}"' in html
+        assert 'id="copy-order-image"' in document_html
+        assert 'id="order-document-image"' in document_html
+        assert '/static/vendor/html2canvas.min.js' in document_html
+        assert '/static/js/order_image_copy.js' in document_html
     finally:
         with app.app_context():
             order = Order.query.filter_by(code=order_code).first()

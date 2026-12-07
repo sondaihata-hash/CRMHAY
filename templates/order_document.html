@@ -2,6 +2,7 @@
 {% block content %}
   <div class="toolbar mb-3">
     <a class="btn success-btn" href="{{ url_for('export_order_pdf', order_id=order.id) }}">Tải PDF</a>
+    <button class="btn btn-outline-primary" id="copy-order-image" type="button">Sao chép ảnh đơn hàng</button>
     <button class="btn secondary-btn" type="button" onclick="window.print()">In</button>
     <a class="btn btn-outline-secondary" href="{{ url_for('edit_order', order_id=order.id) }}">Sửa đơn</a>
     <a class="btn btn-outline-secondary" href="{{ url_for('recreate_order', order_id=order.id) }}">Tạo lại đơn</a>
@@ -21,10 +22,11 @@
       </form>
     {% endif %}
   </div>
+  <p class="small mt-2" id="copy-order-image-status" role="status" aria-live="polite" hidden></p>
   {% if order.production_sent_at %}
     <p class="text-secondary">Đã gửi sản xuất {{ order.production_sent_at.strftime('%d/%m/%Y %H:%M') }}.</p>
   {% endif %}
-  <div class="panel p-4" style="max-width:850px;margin:auto;border:1px solid #555;color:#111">
+  <div class="panel p-4" id="order-document-image" style="max-width:850px;margin:auto;border:1px solid #555;color:#111">
     <small>
       <b>{{ order_company_profile.company_name }}</b><br>
       Địa chỉ: {{ order_company_profile.company_address }}
@@ -142,4 +144,6 @@
       .commission-summary { display: none !important; }
     }
   </style>
+  <script src="{{ url_for('static', filename='vendor/html2canvas.min.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/order_image_copy.js') }}" defer></script>
 {% endblock %}
