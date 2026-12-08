@@ -747,15 +747,22 @@ def write_customer_snapshot():
         raise
 
 
-def record_audit(action, resource_type, resource_id=None, details=None, organization_id=None):
+def record_audit(
+    action, resource_type, resource_id=None, details=None,
+    organization_id=None, actor_user_id=None,
+):
     """Queue a non-sensitive audit event in the same transaction as a mutation."""
     try:
         ip_address = (request.remote_addr or '')[:64]
     except RuntimeError:
         ip_address = None
+    user = current_user()
     db.session.add(AuditLog(
         organization_id=organization_id if organization_id is not None else active_organization_id(),
-        actor_user_id=current_user().id if current_user() else None,
+        actor_user_id=(
+            actor_user_id if actor_user_id is not None
+            else user.id if user else None
+        ),
         action=action,
         resource_type=resource_type,
         resource_id=str(resource_id) if resource_id is not None else None,
@@ -7597,12 +7604,42 @@ def api_current_user():
     return getattr(request, '_api_user', None)
 
 
+def api_current_organization_id():
+    user = api_current_user()
+    return user.organization_id or default_organization_id()
+
+
 def api_visible_customer_query():
     user = api_current_user()
-    query = Customer.query
+    organization_id = api_current_organization_id()
+    query = Customer.query.filter(Customer.organization_id == organization_id)
+    if not organization_id:
+        query = query.filter(db.false())
     if user.role != 'admin':
         query = query.filter(Customer.assigned_user_id == user.id)
     return query
+
+
+def api_find_customer_for_order_phone(phone):
+    organization_id = api_current_organization_id()
+    _, phone_variants = normalize_order_phone(phone)
+    if not organization_id or not phone_variants:
+        return None
+    matches = Customer.query.filter(
+        Customer.organization_id == organization_id,
+        normalized_customer_phone_expression().in_(phone_variants),
+    ).order_by(Customer.id).all()
+    if len(matches) > 1:
+        raise ValueError(
+            'Có nhiều hồ sơ dùng số điện thoại này; vui lòng nhờ quản trị viên kiểm tra.',
+        )
+    if matches and not api_visible_customer_query().filter(
+        Customer.id == matches[0].id,
+    ).first():
+        raise ValueError(
+            'Không thể tự động ghép hồ sơ theo số điện thoại này; vui lòng nhờ quản trị viên kiểm tra.',
+        )
+    return matches[0] if matches else None
 
 
 def serialize_customer(c):
@@ -7619,6 +7656,7 @@ def serialize_customer(c):
         'last_message_date': c.last_message_date.isoformat() if c.last_message_date else None,
         'created_at': c.created_at.isoformat() if c.created_at else None,
         'assigned_user_id': c.assigned_user_id,
+        'assigned_user_name': c.assigned_user.username if c.assigned_user else None,
     }
 
 
@@ -7647,9 +7685,16 @@ def api_login():
     data = request.get_json(silent=True) or {}
     username = (data.get('username') or '').strip().lower()
     password = data.get('password') or ''
+    ip_address = request.remote_addr or 'unknown'
+    if login_is_locked(username, ip_address):
+        return {'error': 'Đăng nhập tạm khóa do thử sai quá nhiều lần.'}, 429
     user = User.query.filter_by(username=username, is_active=True).first()
     if not user or not check_password_hash(user.password_hash, password):
+        throttle = record_failed_login(username, ip_address)
+        if throttle.locked_until and throttle.locked_until > datetime.utcnow():
+            return {'error': 'Đăng nhập tạm khóa do thử sai quá nhiều lần.'}, 429
         return {'error': 'Tên đăng nhập hoặc mật khẩu không đúng.'}, 401
+    clear_failed_logins(username, ip_address)
     token_str = secrets.token_urlsafe(48)
     db.session.add(ApiToken(token=token_str, user_id=user.id))
     user.last_login_at = datetime.utcnow()
@@ -7666,15 +7711,30 @@ def api_logout():
     return {'ok': True}
 
 
+@app.route('/api/profile')
+@api_login_required
+def api_profile():
+    user = api_current_user()
+    return {
+        'user': {
+            'id': user.id,
+            'username': user.username,
+            'role': user.role,
+        },
+    }
+
+
 @app.route('/api/dashboard')
 @api_login_required
 def api_dashboard():
-    user = api_current_user()
-    # Temporarily set session user for visible_customer_query reuse
+    organization_id = api_current_organization_id()
     now = datetime.utcnow()
     month_start = datetime(now.year, now.month, 1)
     cq = api_visible_customer_query()
-    oq = Order.query.join(Customer).filter(Customer.id.in_(cq.with_entities(Customer.id)))
+    oq = Order.query.join(Customer).filter(
+        Order.organization_id == organization_id,
+        Customer.id.in_(cq.with_entities(Customer.id)),
+    )
     return {
         'customer_count': cq.count(),
         'phone_count': cq.filter(Customer.phone.isnot(None), Customer.phone != '').count(),
@@ -7708,7 +7768,10 @@ def api_customer_detail(c_id):
     c = api_visible_customer_query().filter(Customer.id == c_id).first()
     if not c:
         return {'error': 'Không tìm thấy khách hàng.'}, 404
-    orders_list = Order.query.filter_by(customer_id=c.id).order_by(Order.created_at.desc()).all()
+    orders_list = Order.query.filter_by(
+        customer_id=c.id,
+        organization_id=api_current_organization_id(),
+    ).order_by(Order.created_at.desc()).all()
     return {'customer': serialize_customer(c), 'orders': [serialize_order(o) for o in orders_list]}
 
 
@@ -7736,8 +7799,11 @@ def api_add_customer():
     if not name:
         return {'error': 'Tên là bắt buộc.'}, 400
     user = api_current_user()
+    organization_id = api_current_organization_id()
+    if not organization_id:
+        return {'error': 'Tài khoản chưa thuộc tổ chức CRM hợp lệ.'}, 403
     c = Customer(
-        organization_id=user.organization_id or active_organization_id(),
+        organization_id=organization_id,
         name=name,
         facebook_id=data.get('facebook_id'),
         email=data.get('email'),
@@ -7763,7 +7829,10 @@ def api_add_customer():
 @api_login_required
 def api_orders():
     cq = api_visible_customer_query()
-    query = Order.query.join(Customer).filter(Customer.id.in_(cq.with_entities(Customer.id)))
+    query = Order.query.join(Customer).filter(
+        Order.organization_id == api_current_organization_id(),
+        Customer.id.in_(cq.with_entities(Customer.id)),
+    )
     status = request.args.get('status', '').strip()
     if status:
         query = query.filter(Order.status == status)
@@ -7776,24 +7845,61 @@ def api_orders():
 def api_create_order():
     data = request.get_json(silent=True) or {}
     customer_id = data.get('customer_id')
-    c = api_visible_customer_query().filter(Customer.id == customer_id).first()
-    if not c:
-        return {'error': 'Khách hàng không hợp lệ.'}, 400
+    organization_id = api_current_organization_id()
+    if not organization_id:
+        return {'error': 'Tài khoản chưa thuộc tổ chức CRM hợp lệ.'}, 403
+    direct_customer_values = None
+    if customer_id:
+        c = api_visible_customer_query().filter(Customer.id == customer_id).first()
+        if not c:
+            return {'error': 'Khách hàng không hợp lệ.'}, 400
+    else:
+        customer_name = str(data.get('customer_name') or '').strip()
+        raw_phone = str(data.get('phone') or '').strip()
+        customer_phone = sanitize_customer_phone(raw_phone)
+        customer_email = str(data.get('customer_email') or '').strip()
+        if not customer_name:
+            return {'error': 'Tên khách hàng là bắt buộc.'}, 400
+        if len(customer_name) > 200 or len(customer_email) > 200 or len(customer_phone) > 50:
+            return {'error': 'Tên, số điện thoại hoặc email vượt quá độ dài cho phép.'}, 400
+        if raw_phone and not customer_phone and is_configured_hotline_number(raw_phone):
+            return {'error': 'Vui lòng nhập số điện thoại của khách, không dùng hotline công ty.'}, 400
+        if customer_phone and not normalize_order_phone(customer_phone)[0]:
+            return {'error': 'Số điện thoại khách hàng không hợp lệ.'}, 400
+        direct_customer_values = {
+            'name': customer_name,
+            'phone': customer_phone,
+            'email': customer_email,
+        }
+        try:
+            c = api_find_customer_for_order_phone(customer_phone)
+        except ValueError as error:
+            return {'error': str(error)}, 409
+
     raw_items = data.get('items', [])
-    if not raw_items:
+    if not isinstance(raw_items, list) or not raw_items:
         return {'error': 'Cần ít nhất một sản phẩm.'}, 400
     items = []
     for ri in raw_items:
+        if not isinstance(ri, dict):
+            return {'error': 'Thông tin sản phẩm không hợp lệ.'}, 400
         try:
+            product_code = str(ri.get('product_code') or '').strip()
+            product_name = str(ri.get('product_name') or '').strip()
+            unit = str(ri.get('unit') or '').strip()
+            if not product_name:
+                return {'error': 'Tên sản phẩm là bắt buộc.'}, 400
+            if len(product_code) > 100 or len(product_name) > 300 or len(unit) > 50:
+                return {'error': 'Mã hàng, tên sản phẩm hoặc đơn vị tính quá dài.'}, 400
             item = OrderItem(
-                product_code=(ri.get('product_code') or '').strip(),
-                product_name=(ri.get('product_name') or '').strip(),
-                unit=(ri.get('unit') or '').strip(),
-                quantity=max(float(ri.get('quantity') or 0), 0),
-                unit_price=max(float(ri.get('unit_price') or 0), 0),
+                product_code=product_code,
+                product_name=product_name,
+                unit=unit,
+                quantity=parse_order_number(ri.get('quantity'), 'Số lượng'),
+                unit_price=parse_order_number(ri.get('unit_price'), 'Đơn giá'),
             )
-        except (ValueError, TypeError):
-            return {'error': 'Số lượng / đơn giá không hợp lệ.'}, 400
+        except ValueError as error:
+            return {'error': str(error)}, 400
         items.append(item)
     try:
         discount = max(float(data.get('discount_amount') or 0), 0)
@@ -7803,16 +7909,55 @@ def api_create_order():
         return {'error': 'Chiết khấu, VAT hoặc số tiền đã thu không hợp lệ.'}, 400
     if not all(math.isfinite(value) for value in (discount, vat, paid_amount)) or paid_amount < 0:
         return {'error': 'Số tiền đã thu phải là số không âm hợp lệ.'}, 400
+    status = data.get('status') or 'Mới'
+    if status not in ORDER_STATUSES:
+        return {'error': 'Trạng thái đơn hàng không hợp lệ.'}, 400
     total = max(sum(i.quantity * i.unit_price for i in items) - discount + vat, 0)
     api_user = api_current_user()
+    if c is None:
+        customer_location = str(data.get('customer_location') or '').strip()
+        c = Customer(
+            organization_id=organization_id,
+            name=direct_customer_values['name'],
+            phone=direct_customer_values['phone'] or None,
+            email=direct_customer_values['email'] or None,
+            location=customer_location or None,
+            assigned_user_id=api_user.id if api_user.role == 'sales' else None,
+        )
+        db.session.add(c)
+        db.session.flush()
+        add_customer_notification(
+            c,
+            'customer_created',
+            'Có khách hàng mới',
+            f'{c.name} vừa được thêm vào CRM.',
+        )
+    elif direct_customer_values:
+        previous_profile = customer_profile_snapshot(c)
+        profile_updates = {
+            'name': direct_customer_values['name'],
+            'phone': direct_customer_values['phone'],
+            'email': direct_customer_values['email'],
+        }
+        location = str(
+            data.get('delivery_address') or data.get('customer_location') or '',
+        ).strip()
+        if location:
+            profile_updates['location'] = location
+        for field, value in profile_updates.items():
+            if value and getattr(c, field) != value:
+                setattr(c, field, value)
+        notify_customer_profile_update(c, previous_profile)
+
     order = Order(
-        organization_id=api_user.organization_id,
+        organization_id=organization_id,
         customer_id=c.id,
-        code=f"DH{datetime.utcnow():%Y%m%d%H%M%S}{c.id}",
-        total_amount=total, status=data.get('status') or 'Mới',
-        note=(data.get('note') or '').strip(),
-        delivery_address=(data.get('delivery_address') or '').strip(),
-        payment_details=(data.get('payment_details') or '').strip(),
+        code=f"DH{datetime.utcnow():%Y%m%d%H%M%S%f}{c.id}",
+        total_amount=total,
+        status=status,
+        note=str(data.get('note') or '').strip(),
+        delivery_address=str(data.get('delivery_address') or '').strip(),
+        payment_details=str(data.get('payment_details') or '').strip(),
         discount_amount=discount, vat_amount=vat,
         paid_amount=paid_amount,
         sales_user_id=(
@@ -7824,6 +7969,14 @@ def api_create_order():
     db.session.flush()
     snapshot_order_item_costs(order)
     add_payment_notification(order, 0, paid_amount)
+    record_audit(
+        'order.create',
+        'Order',
+        order.id,
+        {'customer_id': c.id, 'total_amount': total, 'source': 'mobile_api'},
+        organization_id=organization_id,
+        actor_user_id=api_user.id,
+    )
     db.session.commit()
     update_customer_points(c.id)
     return {'order': serialize_order(order)}, 201
