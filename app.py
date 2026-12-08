@@ -107,7 +107,9 @@ def add_mobile_cors_headers(response):
     if origin in MOBILE_CORS_ORIGINS:
         response.headers['Access-Control-Allow-Origin'] = origin
         response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization'
-        response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, OPTIONS'
+        response.headers['Access-Control-Allow-Methods'] = (
+            'GET, POST, PUT, PATCH, DELETE, OPTIONS'
+        )
         response.headers['Access-Control-Max-Age'] = '600'
         response.headers.add('Vary', 'Origin')
     return response
@@ -220,6 +222,12 @@ class Customer(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     notifications = db.relationship(
         'Notification', back_populates='customer', cascade='all, delete-orphan',
+    )
+    activities = db.relationship(
+        'CustomerActivity',
+        backref='customer',
+        lazy=True,
+        cascade='all, delete-orphan',
     )
 
 
@@ -659,6 +667,27 @@ class MessageLog(db.Model):
     external_message_id = db.Column(db.String(200), nullable=True)
     sent_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     customer = db.relationship('Customer', backref=db.backref('message_logs', lazy=True, cascade='all, delete-orphan'))
+
+
+class CustomerActivity(db.Model):
+    __tablename__ = 'customer_activity'
+
+    id = db.Column(db.Integer, primary_key=True)
+    organization_id = db.Column(
+        db.Integer, db.ForeignKey('organization.id'), nullable=False, index=True,
+    )
+    customer_id = db.Column(
+        db.Integer, db.ForeignKey('customer.id'), nullable=False, index=True,
+    )
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    activity_type = db.Column(db.String(20), nullable=False)
+    channel = db.Column(db.String(20), nullable=False)
+    note = db.Column(db.Text, nullable=True)
+    status = db.Column(db.String(20), nullable=False, default='completed')
+    started_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    ended_at = db.Column(db.DateTime, nullable=True)
+    duration_seconds = db.Column(db.Integer, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
 class Reminder(db.Model):
@@ -7095,6 +7124,98 @@ def update_facebook_inbox_conversation(conversation_id):
     return {'conversation': facebook_inbox_conversation_json(conversation)}
 
 
+def send_facebook_inbox_text(conversation, text_message, actor_user_id=None):
+    recipient_id = conversation.participant_id or (
+        conversation.customer.facebook_id if conversation.customer else None
+    )
+    if not recipient_id:
+        return {'error': 'Hội thoại chưa có mã khách hàng Facebook để gửi tin.'}, 409
+
+    page_record = FacebookInboxPage.query.filter_by(
+        organization_id=conversation.organization_id,
+        page_id=conversation.page_id,
+    ).first()
+    if not page_record:
+        return {'error': 'Page chưa được đồng bộ. Hãy đồng bộ hộp thư trước.'}, 409
+    try:
+        pages = get_facebook_inbox_pages()
+        page = next(
+            (item for item in pages if str(item.get('id')) == conversation.page_id),
+            None,
+        )
+        if not page:
+            return {'error': 'Page không còn quyền truy cập bằng token hiện tại.'}, 409
+        page_token = page.get('access_token') or get_facebook_token()
+        result = post_facebook_json(
+            f'{conversation.page_id}/messages',
+            page_token,
+            {
+                'recipient': {'id': recipient_id},
+                'messaging_type': 'RESPONSE',
+                'message': {'text': text_message},
+            },
+        )
+    except (HTTPError, URLError, ValueError) as error:
+        return {'error': str(error)}, 502
+
+    if not isinstance(result, dict):
+        return {'error': 'Facebook trả về phản hồi gửi tin không hợp lệ.'}, 502
+    external_message_id = result.get('message_id')
+    if not external_message_id:
+        logger.error(
+            'Facebook accepted inbox send without message_id for conversation %s.',
+            conversation.id,
+        )
+        return {
+            'error': (
+                'Facebook đã phản hồi nhưng không trả mã tin nhắn. '
+                'Kiểm tra Messenger trước khi gửi lại để tránh gửi trùng.'
+            ),
+        }, 502
+
+    now = datetime.utcnow()
+    db.session.add(FacebookInboxMessage(
+        organization_id=conversation.organization_id,
+        page_id=conversation.page_id,
+        inbox_conversation_id=conversation.id,
+        external_message_id=str(external_message_id),
+        sender_id=conversation.page_id,
+        sender_name=page_record.page_name,
+        direction='outgoing',
+        message_text=text_message,
+        attachments='[]',
+        created_at=now,
+    ))
+    conversation.last_message_at = now
+    conversation.last_message_text = text_message
+    conversation.status = 'open'
+    conversation.is_unread = False
+    conversation.updated_at = now
+    if conversation.customer:
+        db.session.add(MessageLog(
+            organization_id=conversation.organization_id,
+            customer_id=conversation.customer.id,
+            sender_type='sales',
+            channel='facebook',
+            message=text_message,
+            external_message_id=str(external_message_id),
+            sent_at=now,
+        ))
+    record_audit(
+        'facebook.message_send',
+        'FacebookInboxConversation',
+        conversation.id,
+        {'page_id': conversation.page_id, 'message_id': str(external_message_id)},
+        organization_id=conversation.organization_id,
+        actor_user_id=actor_user_id,
+    )
+    db.session.commit()
+    return {
+        'message_id': str(external_message_id),
+        'conversation': facebook_inbox_conversation_json(conversation),
+    }, 200
+
+
 @app.route('/api/messenger/conversations/<int:conversation_id>/send', methods=['POST'])
 def send_facebook_inbox_message(conversation_id):
     conversation = get_visible_facebook_inbox_conversation(conversation_id)
@@ -7106,6 +7227,12 @@ def send_facebook_inbox_message(conversation_id):
         return {'error': 'Tin nhắn không được vượt quá 2.000 ký tự.'}, 400
     if not text_message and not (uploaded_file and uploaded_file.filename):
         return {'error': 'Nhập nội dung hoặc chọn tệp đính kèm.'}, 400
+    if text_message:
+        return send_facebook_inbox_text(
+            conversation,
+            text_message,
+            actor_user_id=current_user().id,
+        )
     recipient_id = conversation.participant_id or (
         conversation.customer.facebook_id if conversation.customer else None
     )
@@ -7555,25 +7682,19 @@ if celery:
         _run_facebook_sync(job_id)
 
 
-@app.route('/customers/sync-facebook', methods=['POST'])
-def sync_facebook_customers():
-    configured = bool(get_facebook_token())
-
-    if not configured:
-        flash('Chưa cấu hình token Facebook hợp lệ. Thêm FACEBOOK_PAGE_ACCESS_TOKEN hoặc FACEBOOK_SYSTEM_USER_ACCESS_TOKEN.', 'danger')
-        return redirect(url_for('customers'))
-
+def start_facebook_customer_sync(organization_id):
+    if not get_facebook_token():
+        return None, False
     active_job = SyncJob.query.filter(
-        SyncJob.organization_id == active_organization_id(),
+        SyncJob.organization_id == organization_id,
         SyncJob.status.in_(('queued', 'running')),
     ).first()
     if active_job:
-        flash('Đang có một tác vụ đồng bộ Facebook. Vui lòng chờ hoàn tất.', 'info')
-        return redirect(url_for('customers', sync_job=active_job.id))
+        return active_job, False
 
     job = SyncJob(
         id=str(uuid.uuid4()),
-        organization_id=active_organization_id(),
+        organization_id=organization_id,
         status='queued',
         message='Đang xếp hàng đồng bộ Facebook...',
     )
@@ -7586,6 +7707,18 @@ def sync_facebook_customers():
         # Fallback for local development only. Render production should set REDIS_URL.
         thread = threading.Thread(target=_run_facebook_sync, args=(job.id,), daemon=True)
         thread.start()
+    return job, True
+
+
+@app.route('/customers/sync-facebook', methods=['POST'])
+def sync_facebook_customers():
+    job, started = start_facebook_customer_sync(active_organization_id())
+    if not job:
+        flash('Chưa cấu hình token Facebook hợp lệ. Thêm FACEBOOK_PAGE_ACCESS_TOKEN hoặc FACEBOOK_SYSTEM_USER_ACCESS_TOKEN.', 'danger')
+        return redirect(url_for('customers'))
+    if not started:
+        flash('Đang có một tác vụ đồng bộ Facebook. Vui lòng chờ hoàn tất.', 'info')
+        return redirect(url_for('customers', sync_job=job.id))
 
     flash('Đã bắt đầu đồng bộ Facebook. Trang sẽ tự cập nhật khi hoàn tất.', 'info')
     return redirect(url_for('customers', sync_job=job.id))
@@ -7675,6 +7808,16 @@ def api_login_required(view):
     return wrapped
 
 
+def api_admin_required(view):
+    @api_login_required
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if api_current_user().role != 'admin':
+            return {'error': 'Chỉ Admin mới được thực hiện thao tác này.'}, 403
+        return view(*args, **kwargs)
+    return wrapped
+
+
 def api_current_user():
     return getattr(request, '_api_user', None)
 
@@ -7693,6 +7836,27 @@ def api_visible_customer_query():
     if user.role != 'admin':
         query = query.filter(Customer.assigned_user_id == user.id)
     return query
+
+
+def api_visible_order_query():
+    return Order.query.join(Customer).filter(
+        Order.organization_id == api_current_organization_id(),
+        Customer.id.in_(
+            api_visible_customer_query().with_entities(Customer.id),
+        ),
+    )
+
+
+def parse_api_datetime(value, label):
+    if not isinstance(value, str) or not value.strip() or len(value) > 40:
+        raise ValueError(f'{label} không hợp lệ.')
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
+    except ValueError as error:
+        raise ValueError(f'{label} không hợp lệ.') from error
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
 
 
 def api_find_customer_for_order_phone(phone):
@@ -7735,6 +7899,30 @@ def serialize_customer(c):
     }
 
 
+def serialize_customer_activity(activity):
+    return {
+        'id': activity.id,
+        'type': activity.activity_type,
+        'channel': activity.channel,
+        'note': activity.note or '',
+        'status': activity.status,
+        'started_at': activity.started_at.isoformat() if activity.started_at else None,
+        'ended_at': activity.ended_at.isoformat() if activity.ended_at else None,
+        'duration_seconds': activity.duration_seconds,
+        'created_at': activity.created_at.isoformat() if activity.created_at else None,
+    }
+
+
+def serialize_customer_message(message):
+    return {
+        'id': message.id,
+        'channel': message.channel,
+        'sender_type': message.sender_type,
+        'message': message.message,
+        'sent_at': message.sent_at.isoformat() if message.sent_at else None,
+    }
+
+
 def serialize_order(o):
     return {
         'id': o.id, 'code': o.code, 'total_amount': o.total_amount,
@@ -7752,6 +7940,30 @@ def serialize_order(o):
             'product_name': item.product_name, 'unit': item.unit,
             'quantity': item.quantity, 'unit_price': item.unit_price,
         } for item in o.items],
+    }
+
+
+@app.route('/api/mobile/version')
+def api_mobile_version():
+    version = (os.environ.get('CRM_MOBILE_VERSION') or '').strip() or '1.5.2'
+    download_url = (os.environ.get('CRM_MOBILE_DOWNLOAD_URL') or '').strip()
+    if download_url:
+        try:
+            parsed_url = urlsplit(download_url)
+            valid_download_url = (
+                parsed_url.scheme == 'https'
+                and bool(parsed_url.hostname)
+                and not parsed_url.username
+                and not parsed_url.password
+            )
+        except ValueError:
+            valid_download_url = False
+        if not valid_download_url:
+            logger.error('CRM_MOBILE_DOWNLOAD_URL must be an HTTPS URL.')
+            return {'error': 'Đường dẫn tải ứng dụng mobile chưa được cấu hình hợp lệ.'}, 500
+    return {
+        'version': version,
+        'download_url': download_url or None,
     }
 
 
@@ -7799,6 +8011,90 @@ def api_profile():
     }
 
 
+@app.route('/api/admin/users')
+@api_admin_required
+def api_admin_users():
+    users = User.query.filter_by(
+        organization_id=api_current_organization_id(),
+        role='sales',
+        is_active=True,
+    ).order_by(User.username).all()
+    return {
+        'users': [
+            {
+                'id': user.id,
+                'username': user.username,
+                'is_active': user.is_active,
+            }
+            for user in users
+        ],
+    }
+
+
+@app.route('/api/admin/customers/<int:c_id>/assign', methods=['PATCH'])
+@api_admin_required
+def api_admin_assign_customer(c_id):
+    customer = api_visible_customer_query().filter(Customer.id == c_id).first()
+    if not customer:
+        return {'error': 'Không tìm thấy khách hàng.'}, 404
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or 'assigned_user_id' not in data:
+        return {'error': 'Thông tin phân công không hợp lệ.'}, 400
+    raw_user_id = data['assigned_user_id']
+    if raw_user_id is None or raw_user_id == '':
+        sales_user = None
+    else:
+        if isinstance(raw_user_id, bool):
+            return {'error': 'Tài khoản Sales không hợp lệ.'}, 400
+        try:
+            user_id = int(raw_user_id)
+        except (TypeError, ValueError):
+            return {'error': 'Tài khoản Sales không hợp lệ.'}, 400
+        if str(user_id) != str(raw_user_id).strip() or user_id < 1:
+            return {'error': 'Tài khoản Sales không hợp lệ.'}, 400
+        sales_user = User.query.filter_by(
+            id=user_id,
+            organization_id=api_current_organization_id(),
+            role='sales',
+            is_active=True,
+        ).first()
+        if not sales_user:
+            return {'error': 'Tài khoản Sales không hợp lệ hoặc đã bị khóa.'}, 400
+    customer.assigned_user_id = sales_user.id if sales_user else None
+    customer.auto_assigned_page_id = None
+    record_audit(
+        'customer.assign',
+        'Customer',
+        customer.id,
+        {'assigned_user_id': sales_user.id if sales_user else None},
+        organization_id=api_current_organization_id(),
+        actor_user_id=api_current_user().id,
+    )
+    db.session.commit()
+    return {'customer': serialize_customer(customer)}
+
+
+@app.route('/api/admin/sync-facebook', methods=['POST'])
+@api_admin_required
+def api_admin_sync_facebook():
+    job, started = start_facebook_customer_sync(api_current_organization_id())
+    if not job:
+        return {
+            'error': (
+                'Chưa cấu hình token Facebook hợp lệ. Thêm '
+                'FACEBOOK_PAGE_ACCESS_TOKEN hoặc '
+                'FACEBOOK_SYSTEM_USER_ACCESS_TOKEN.'
+            ),
+        }, 503
+    return {
+        'job_id': job.id,
+        'message': (
+            'Đã bắt đầu đồng bộ Facebook.'
+            if started else 'Đang có một tác vụ đồng bộ Facebook.'
+        ),
+    }, 202
+
+
 @app.route('/api/dashboard')
 @api_login_required
 def api_dashboard():
@@ -7843,11 +8139,300 @@ def api_customer_detail(c_id):
     c = api_visible_customer_query().filter(Customer.id == c_id).first()
     if not c:
         return {'error': 'Không tìm thấy khách hàng.'}, 404
+    organization_id = api_current_organization_id()
     orders_list = Order.query.filter_by(
         customer_id=c.id,
-        organization_id=api_current_organization_id(),
+        organization_id=organization_id,
     ).order_by(Order.created_at.desc()).all()
-    return {'customer': serialize_customer(c), 'orders': [serialize_order(o) for o in orders_list]}
+    activities = CustomerActivity.query.filter_by(
+        customer_id=c.id,
+        organization_id=organization_id,
+    ).order_by(CustomerActivity.created_at.desc()).limit(50).all()
+    message_logs = MessageLog.query.filter_by(
+        customer_id=c.id,
+    ).filter(
+        db.or_(
+            MessageLog.organization_id == organization_id,
+            MessageLog.organization_id.is_(None),
+        ),
+    ).order_by(MessageLog.sent_at.desc()).limit(100).all()
+    facebook_messages = FacebookInboxMessage.query.join(
+        FacebookInboxConversation,
+        FacebookInboxMessage.inbox_conversation_id == FacebookInboxConversation.id,
+    ).filter(
+        FacebookInboxMessage.organization_id == organization_id,
+        FacebookInboxConversation.organization_id == organization_id,
+        FacebookInboxConversation.customer_id == c.id,
+    ).order_by(
+        FacebookInboxMessage.created_at.desc(),
+    ).limit(100).all()
+    facebook_external_ids = {
+        message.external_message_id
+        for message in facebook_messages
+        if message.external_message_id
+    }
+    recent_messages = [
+        (message.sent_at, serialize_customer_message(message))
+        for message in message_logs
+        if not (
+            message.channel == 'facebook'
+            and message.external_message_id in facebook_external_ids
+        )
+    ]
+    recent_messages.extend(
+        (
+            message.created_at,
+            {
+                'id': f'facebook-{message.id}',
+                'channel': 'facebook',
+                'sender_type': (
+                    'sales' if message.direction == 'outgoing' else 'customer'
+                ),
+                'message': message.message_text or '',
+                'sent_at': message.created_at.isoformat(),
+            },
+        )
+        for message in facebook_messages
+    )
+    recent_messages.sort(key=lambda item: item[0])
+    return {
+        'customer': serialize_customer(c),
+        'orders': [serialize_order(order) for order in orders_list],
+        'activities': [serialize_customer_activity(item) for item in activities],
+        'messages': [item[1] for item in recent_messages[-50:]],
+    }
+
+
+@app.route('/api/customers/<int:c_id>/activities', methods=['POST'])
+@api_login_required
+def api_create_customer_activity(c_id):
+    customer = api_visible_customer_query().filter(Customer.id == c_id).first()
+    if not customer:
+        return {'error': 'Không tìm thấy khách hàng.'}, 404
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return {'error': 'Thông tin hoạt động không hợp lệ.'}, 400
+    activity_type = data.get('type')
+    channel = data.get('channel')
+    if not isinstance(activity_type, str) or activity_type not in {'call', 'message'}:
+        return {'error': 'Loại hoạt động không hợp lệ.'}, 400
+    allowed_channels = {'phone'} if activity_type == 'call' else {'crm'}
+    if not isinstance(channel, str) or channel not in allowed_channels:
+        return {'error': 'Kênh hoạt động không hợp lệ.'}, 400
+    note = data.get('note', '')
+    if note is None:
+        note = ''
+    if not isinstance(note, str) or len(note) > 5000:
+        return {'error': 'Ghi chú vượt quá độ dài cho phép.'}, 400
+    status = data.get(
+        'status',
+        'initiated' if activity_type == 'call' else 'completed',
+    )
+    if (
+        not isinstance(status, str)
+        or status not in {'initiated', 'completed', 'missed', 'rejected'}
+    ):
+        return {'error': 'Trạng thái hoạt động không hợp lệ.'}, 400
+    if activity_type == 'message' and status != 'completed':
+        return {'error': 'Hoạt động ghi chú phải ở trạng thái hoàn tất.'}, 400
+    started_at = datetime.utcnow()
+    if 'started_at' in data:
+        try:
+            started_at = parse_api_datetime(data['started_at'], 'Thời gian bắt đầu')
+        except ValueError as error:
+            return {'error': str(error)}, 400
+    ended_at = None
+    if data.get('ended_at') is not None:
+        try:
+            ended_at = parse_api_datetime(data['ended_at'], 'Thời gian kết thúc')
+        except ValueError as error:
+            return {'error': str(error)}, 400
+    duration_seconds = data.get('duration_seconds')
+    if duration_seconds is not None and (
+        isinstance(duration_seconds, bool)
+        or not isinstance(duration_seconds, int)
+        or duration_seconds < 0
+        or duration_seconds > 604800
+    ):
+        return {'error': 'Thời lượng cuộc gọi không hợp lệ.'}, 400
+    if ended_at and ended_at < started_at:
+        return {'error': 'Thời gian kết thúc không thể trước thời gian bắt đầu.'}, 400
+
+    activity = CustomerActivity(
+        organization_id=api_current_organization_id(),
+        customer_id=customer.id,
+        user_id=api_current_user().id,
+        activity_type=activity_type,
+        channel=channel,
+        note=note.strip() or None,
+        status=status,
+        started_at=started_at,
+        ended_at=ended_at,
+        duration_seconds=duration_seconds,
+    )
+    db.session.add(activity)
+    db.session.commit()
+    return {'activity': serialize_customer_activity(activity)}, 201
+
+
+@app.route(
+    '/api/customers/<int:c_id>/activities/<int:activity_id>',
+    methods=['PATCH'],
+)
+@api_login_required
+def api_update_customer_activity(c_id, activity_id):
+    customer = api_visible_customer_query().filter(Customer.id == c_id).first()
+    if not customer:
+        return {'error': 'Không tìm thấy khách hàng.'}, 404
+    activity = CustomerActivity.query.filter_by(
+        id=activity_id,
+        customer_id=customer.id,
+        organization_id=api_current_organization_id(),
+    ).first()
+    if not activity:
+        return {'error': 'Không tìm thấy hoạt động.'}, 404
+    if (
+        api_current_user().role != 'admin'
+        and activity.user_id != api_current_user().id
+    ):
+        return {'error': 'Bạn không có quyền cập nhật hoạt động này.'}, 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
+        return {'error': 'Thông tin cập nhật không hợp lệ.'}, 400
+    unknown_fields = set(data) - {
+        'status', 'note', 'started_at', 'ended_at', 'duration_seconds',
+    }
+    if unknown_fields:
+        return {'error': 'Có trường hoạt động không được hỗ trợ để cập nhật.'}, 400
+    if (
+        activity.activity_type != 'call'
+        and {'started_at', 'ended_at', 'duration_seconds'}.intersection(data)
+    ):
+        return {'error': 'Chỉ cuộc gọi mới có thời gian và thời lượng.'}, 400
+    if 'status' in data:
+        if (
+            not isinstance(data['status'], str)
+            or data['status'] not in {
+                'initiated', 'completed', 'missed', 'rejected',
+            }
+        ):
+            return {'error': 'Trạng thái hoạt động không hợp lệ.'}, 400
+        if (
+            activity.activity_type == 'message'
+            and data['status'] != 'completed'
+        ):
+            return {'error': 'Hoạt động ghi chú phải ở trạng thái hoàn tất.'}, 400
+        activity.status = data['status']
+    if 'note' in data:
+        note = data['note']
+        if not isinstance(note, str) or len(note) > 5000:
+            return {'error': 'Ghi chú vượt quá độ dài cho phép.'}, 400
+        activity.note = note.strip() or None
+    for field in ('started_at', 'ended_at'):
+        if field in data:
+            value = data[field]
+            if field == 'ended_at' and value is None:
+                setattr(activity, field, None)
+                continue
+            try:
+                setattr(
+                    activity,
+                    field,
+                    parse_api_datetime(value, 'Thời gian bắt đầu' if field == 'started_at' else 'Thời gian kết thúc'),
+                )
+            except ValueError as error:
+                return {'error': str(error)}, 400
+    if 'duration_seconds' in data:
+        duration_seconds = data['duration_seconds']
+        if duration_seconds is not None and (
+            isinstance(duration_seconds, bool)
+            or not isinstance(duration_seconds, int)
+            or duration_seconds < 0
+            or duration_seconds > 604800
+        ):
+            return {'error': 'Thời lượng cuộc gọi không hợp lệ.'}, 400
+        activity.duration_seconds = duration_seconds
+    if activity.ended_at and activity.ended_at < activity.started_at:
+        return {'error': 'Thời gian kết thúc không thể trước thời gian bắt đầu.'}, 400
+    db.session.commit()
+    return {'activity': serialize_customer_activity(activity)}
+
+
+@app.route('/api/customers/<int:c_id>/messages', methods=['POST'])
+@api_login_required
+def api_send_customer_message(c_id):
+    customer = api_visible_customer_query().filter(Customer.id == c_id).first()
+    if not customer:
+        return {'error': 'Không tìm thấy khách hàng.'}, 404
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return {'error': 'Thông tin tin nhắn không hợp lệ.'}, 400
+    channel = data.get('channel')
+    message_text = data.get('message')
+    if not isinstance(channel, str) or channel not in {'facebook', 'zalo'}:
+        return {'error': 'Kênh gửi tin không hợp lệ.'}, 400
+    if not isinstance(message_text, str) or not message_text.strip():
+        return {'error': 'Nội dung tin nhắn không được để trống.'}, 400
+    message_text = message_text.strip()
+    if len(message_text) > 2000:
+        return {'error': 'Tin nhắn không được vượt quá 2.000 ký tự.'}, 400
+
+    actor = api_current_user()
+    if channel == 'facebook':
+        conversation = FacebookInboxConversation.query.filter_by(
+            organization_id=api_current_organization_id(),
+            customer_id=customer.id,
+        ).order_by(
+            FacebookInboxConversation.updated_at.desc(),
+        ).first()
+        if not conversation:
+            return {'error': 'Khách hàng chưa có hội thoại Facebook được đồng bộ.'}, 409
+        return send_facebook_inbox_text(
+            conversation,
+            message_text,
+            actor_user_id=actor.id,
+        )
+
+    external_message_id = send_zalo_message(customer, message_text)
+    if not external_message_id:
+        return {'error': 'Không gửi được tin nhắn qua Zalo.'}, 502
+    external_message_id = str(external_message_id)
+    if external_message_id.startswith('mock-zalo-'):
+        return {
+            'error': 'Zalo OA chưa được cấu hình; tin nhắn chưa được gửi.',
+        }, 503
+    if external_message_id.startswith('failed-zalo-'):
+        return {'error': 'Không gửi được tin nhắn qua Zalo.'}, 502
+    now = datetime.utcnow()
+    db.session.add(MessageLog(
+        organization_id=api_current_organization_id(),
+        customer_id=customer.id,
+        sender_type='sales',
+        channel='zalo',
+        message=message_text,
+        external_message_id=external_message_id,
+        sent_at=now,
+    ))
+    customer.last_message_date = now
+    customer.message_excerpt = message_text[:500]
+    record_audit(
+        'customer.message_sent',
+        'Customer',
+        customer.id,
+        {'channel': 'zalo'},
+        organization_id=api_current_organization_id(),
+        actor_user_id=actor.id,
+    )
+    db.session.commit()
+    return {
+        'message': {
+            'channel': 'zalo',
+            'sender_type': 'sales',
+            'message': message_text,
+            'sent_at': now.isoformat(),
+        },
+        'mocked': False,
+    }, 201
 
 
 @app.route('/api/customers/<int:c_id>', methods=['PUT'])
@@ -7903,16 +8488,95 @@ def api_add_customer():
 @app.route('/api/orders')
 @api_login_required
 def api_orders():
-    cq = api_visible_customer_query()
-    query = Order.query.join(Customer).filter(
-        Order.organization_id == api_current_organization_id(),
-        Customer.id.in_(cq.with_entities(Customer.id)),
-    )
+    query = api_visible_order_query()
     status = request.args.get('status', '').strip()
     if status:
         query = query.filter(Order.status == status)
     items = query.order_by(Order.created_at.desc()).limit(200).all()
     return {'orders': [serialize_order(o) for o in items]}
+
+
+@app.route('/api/orders/<int:order_id>', methods=['PUT'])
+@api_login_required
+def api_update_order(order_id):
+    order = api_visible_order_query().filter(Order.id == order_id).first()
+    if not order:
+        return {'error': 'Không tìm thấy đơn hàng.'}, 404
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
+        return {'error': 'Thông tin cập nhật đơn hàng không hợp lệ.'}, 400
+    unknown_fields = set(data) - {'note'}
+    if unknown_fields:
+        return {'error': 'Có trường đơn hàng không được hỗ trợ để cập nhật.'}, 400
+    note = data.get('note')
+    if not isinstance(note, str) or len(note) > 5000:
+        return {'error': 'Ghi chú đơn hàng vượt quá độ dài cho phép.'}, 400
+    order.note = note.strip()
+    record_audit(
+        'order.update',
+        'Order',
+        order.id,
+        {'fields': ['note']},
+        organization_id=api_current_organization_id(),
+        actor_user_id=api_current_user().id,
+    )
+    db.session.commit()
+    return {'order': serialize_order(order)}
+
+
+@app.route('/api/orders/<int:order_id>', methods=['DELETE'])
+@api_login_required
+def api_delete_order(order_id):
+    order = api_visible_order_query().filter(Order.id == order_id).first()
+    if not order:
+        return {'error': 'Không tìm thấy đơn hàng.'}, 404
+    if order.payment:
+        return {
+            'error': (
+                'Không thể xóa đơn có lịch sử thanh toán; '
+                'hãy giữ lại để đối soát.'
+            ),
+        }, 409
+    order_id = order.id
+    order_code = order.code
+    customer_id = order.customer_id
+    record_audit(
+        'order.delete',
+        'Order',
+        order_id,
+        {'order_code': order_code},
+        organization_id=api_current_organization_id(),
+        actor_user_id=api_current_user().id,
+    )
+    db.session.delete(order)
+    db.session.commit()
+    update_customer_points(customer_id)
+    return {'ok': True}
+
+
+@app.route('/api/orders/<int:order_id>/production', methods=['POST'])
+@api_login_required
+def api_send_order_to_production(order_id):
+    order = api_visible_order_query().filter(Order.id == order_id).first()
+    if not order:
+        return {'error': 'Không tìm thấy đơn hàng.'}, 404
+    order.production_sent_at = datetime.utcnow()
+    order.status = 'Đã gửi sản xuất'
+    message = production_order_message(order)
+    record_audit(
+        'order.send_to_production',
+        'Order',
+        order.id,
+        {'item_count': len(order.items)},
+        organization_id=api_current_organization_id(),
+        actor_user_id=api_current_user().id,
+    )
+    db.session.commit()
+    return {
+        'message': message,
+        'zalo_url': 'https://zalo.me',
+        'order': serialize_order(order),
+    }
 
 
 @app.route('/api/orders', methods=['POST'])

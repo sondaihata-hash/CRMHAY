@@ -28,6 +28,14 @@ bản sao lưu sau khi `/readyz` trả HTTP 200; nếu triển khai lỗi, scrip
 phục phiên bản trước. Cần đăng ký runner và cấu hình Startup một lần trước khi
 workflow có thể triển khai.
 
+### Cập nhật CRM Mobile
+
+API Mobile dùng bearer token theo tổ chức và chỉ cho phép Sales thao tác trên
+khách hàng được giao. Khi phát hành APK mới, đặt `CRM_MOBILE_VERSION` và
+`CRM_MOBILE_DOWNLOAD_URL` trong Environment; URL tải phải dùng HTTPS. Nếu chưa
+cấu hình URL, API trả `download_url: null` và ứng dụng không đề nghị tải bản
+cập nhật.
+
 ## Bước 1: Deploy lên Render
 
 > Bản `render.yaml` chỉ tạo Web Service để tương thích Render Free. Hãy dùng
