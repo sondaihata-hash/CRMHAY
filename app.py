@@ -3922,12 +3922,43 @@ def customer_sort_order(sort_key):
 
 @app.route('/reminders')
 def reminders():
-    query = visible_reminder_query().order_by(Reminder.due_at.is_(None), Reminder.due_at.asc(), Reminder.created_at.desc())
+    now = datetime.utcnow()
+    base_query = visible_reminder_query()
+    overdue_query = base_query.filter(
+        Reminder.status == 'pending',
+        Reminder.due_at.isnot(None),
+        Reminder.due_at < now,
+    )
     reminder_stats = {
-        'pending': query.filter(Reminder.status == 'pending').count(),
-        'done': query.filter(Reminder.status == 'done').count(),
+        'pending': base_query.filter(Reminder.status == 'pending').count(),
+        'overdue': overdue_query.count(),
+        'done': base_query.filter(Reminder.status == 'done').count(),
     }
-    return render_template('reminders.html', reminders=query.all(), reminder_stats=reminder_stats)
+    reminder_filter = request.args.get('filter', 'all')
+    if reminder_filter not in {'all', 'pending', 'overdue', 'done'}:
+        reminder_filter = 'all'
+    query = base_query
+    if reminder_filter == 'pending':
+        query = query.filter(Reminder.status == 'pending')
+    elif reminder_filter == 'overdue':
+        query = overdue_query
+    elif reminder_filter == 'done':
+        query = query.filter(Reminder.status == 'done')
+
+    page = max(request.args.get('page', 1, type=int), 1)
+    pagination = query.order_by(
+        Reminder.due_at.is_(None),
+        Reminder.due_at.asc(),
+        Reminder.created_at.desc(),
+    ).paginate(page=page, per_page=50, error_out=False)
+    return render_template(
+        'reminders.html',
+        reminders=pagination.items,
+        pagination=pagination,
+        reminder_stats=reminder_stats,
+        reminder_filter=reminder_filter,
+        now=now,
+    )
 
 
 @app.route('/reminders/<int:reminder_id>/complete', methods=['POST'])
