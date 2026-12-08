@@ -2979,6 +2979,22 @@ def is_valid_zalo_group_url(value):
     )
 
 
+def _dashboard_customer_daily_change(today_count, yesterday_count):
+    delta = today_count - yesterday_count
+    if not delta:
+        return 'Không đổi so với hôm qua', 'text-secondary'
+
+    direction = 'Tăng' if delta > 0 else 'Giảm'
+    change = f'{direction} {abs(delta):,} khách mới'
+    if yesterday_count:
+        percentage = round(abs(delta) * 100 / yesterday_count)
+        change += f' ({percentage}%)'
+    return (
+        f'{change} so với hôm qua',
+        'text-success' if delta > 0 else 'text-danger',
+    )
+
+
 def _dashboard_customer_trend(customer_query, period, today):
     if period == 'day':
         first_bucket = today - timedelta(days=13)
@@ -3114,7 +3130,23 @@ def index():
         customer_trend_period = 'day'
 
     month_start = datetime(now.year, now.month, 1)
+    today_start = datetime.combine(now.date(), datetime.min.time())
+    tomorrow_start = today_start + timedelta(days=1)
+    yesterday_start = today_start - timedelta(days=1)
     customer_query = visible_customer_query()
+    today_customer_count = customer_query.filter(
+        Customer.created_at >= today_start,
+        Customer.created_at < tomorrow_start,
+    ).count()
+    yesterday_customer_count = customer_query.filter(
+        Customer.created_at >= yesterday_start,
+        Customer.created_at < today_start,
+    ).count()
+    daily_customer_change, daily_customer_change_class = (
+        _dashboard_customer_daily_change(
+            today_customer_count, yesterday_customer_count,
+        )
+    )
     customer_trend_buckets = _dashboard_customer_trend(
         customer_query, customer_trend_period, now.date(),
     )
@@ -3124,7 +3156,6 @@ def index():
     )
     customer_count = customer_query.count()
     phone_count = customer_query.filter(Customer.phone.isnot(None), Customer.phone != '').count()
-    month_customer_count = customer_query.filter(Customer.created_at >= month_start).count()
     order_count = order_query.count()
     month_order_count = order_query.filter(Order.created_at >= month_start).count()
     revenue = order_query.with_entities(func.coalesce(func.sum(Order.total_amount), 0)).scalar() or 0
@@ -3148,7 +3179,9 @@ def index():
         pending_reminders = reminder_query.order_by(Reminder.due_at.is_(None), Reminder.due_at.asc(), Reminder.created_at.desc()).limit(5).all()
     return render_template(
         'dashboard.html', customer_count=customer_count, phone_count=phone_count,
-        month_customer_count=month_customer_count,
+        today_customer_count=today_customer_count,
+        daily_customer_change=daily_customer_change,
+        daily_customer_change_class=daily_customer_change_class,
         customer_trend_period=customer_trend_period,
         trend_period_options=trend_period_options,
         customer_trend_buckets=customer_trend_buckets,

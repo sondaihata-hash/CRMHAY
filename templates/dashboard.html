@@ -29,7 +29,12 @@
     <div class="col-sm-6 col-xl-4">
       <a class="kpi-card metric-card text-decoration-none text-reset" href="{{ url_for('customer_location_statistics') }}" aria-label="Xem thống kê khách mới theo tỉnh thành và nơi ở">
         <div class="metric-icon metric-blue">+</div>
-        <div><div class="kpi-label">Khách mới tháng này</div><div class="kpi-value">{{ '{:,.0f}'.format(month_customer_count) }}</div><div class="small text-primary mt-1">Thống kê theo nơi ở →</div></div>
+        <div>
+          <div class="kpi-label">Khách mới hôm nay</div>
+          <div class="kpi-value">{{ '{:,.0f}'.format(today_customer_count) }}</div>
+          <div class="small {{ daily_customer_change_class }} mt-1">{{ daily_customer_change }}</div>
+          <div class="small text-primary mt-1">Thống kê theo nơi ở →</div>
+        </div>
       </a>
     </div>
     <div class="col-sm-6 col-xl-4">

@@ -2,7 +2,10 @@ from datetime import datetime, timedelta
 import re
 import uuid
 
-from app import Customer, Order, User, app, db, default_organization_id
+from app import (
+    Customer, Order, User, _dashboard_customer_daily_change, app, db,
+    default_organization_id,
+)
 from auth_helpers import login_admin
 
 
@@ -12,15 +15,25 @@ def test_dashboard_keeps_order_statistics_without_listing_order_rows():
     order_code = f'DASH-{suffix}'
     with app.app_context():
         admin = User.query.filter_by(username='test_admin').first()
+        organization_id = (
+            admin.organization_id if admin and admin.organization_id
+            else default_organization_id()
+        )
+        baseline_revenue = sum(
+            amount for (amount,) in Order.query.join(Customer).filter(
+                Order.organization_id == organization_id,
+                Customer.organization_id == organization_id,
+            ).with_entities(Order.total_amount).all()
+        )
         customer = Customer(
             name=customer_name,
-            organization_id=admin.organization_id if admin else default_organization_id(),
+            organization_id=organization_id,
             source='dashboard_test',
         )
         db.session.add(customer)
         db.session.flush()
         order = Order(
-            organization_id=customer.organization_id,
+            organization_id=organization_id,
             customer_id=customer.id,
             code=order_code,
             total_amount=123456,
@@ -36,7 +49,8 @@ def test_dashboard_keeps_order_statistics_without_listing_order_rows():
         response = client.get('/')
         assert response.status_code == 200
         page = response.get_data(as_text=True)
-        assert 'Khách mới tháng này' in page
+        assert 'Khách mới hôm nay' in page
+        assert 'Khách mới tháng này' not in page
         assert 'Đơn hàng tháng này' in page
         assert 'Thống kê theo nguồn' in page
         assert 'Thống kê đơn hàng theo trạng thái' in page
@@ -48,7 +62,7 @@ def test_dashboard_keeps_order_statistics_without_listing_order_rows():
         assert 'dashboard_test' in page
         assert customer_name in page
         assert order_code not in page
-        assert '123,456 đ' in page
+        assert f'{baseline_revenue + 123456:,.0f} đ' in page
     finally:
         with app.app_context():
             order = db.session.get(Order, order_id)
@@ -58,6 +72,94 @@ def test_dashboard_keeps_order_statistics_without_listing_order_rows():
             if customer:
                 db.session.delete(customer)
             db.session.commit()
+
+
+def test_dashboard_daily_customer_kpi_counts_today_and_compares_yesterday():
+    suffix = uuid.uuid4().hex[:12]
+    client = login_admin(app.test_client())
+    now = datetime.utcnow()
+    today_start = datetime.combine(now.date(), datetime.min.time())
+    yesterday_start = today_start - timedelta(days=1)
+
+    with app.app_context():
+        admin = User.query.filter_by(username='test_admin').first()
+        organization_id = (
+            admin.organization_id if admin and admin.organization_id
+            else default_organization_id()
+        )
+        organization_customers = Customer.query.filter_by(
+            organization_id=organization_id,
+        )
+        baseline_today = organization_customers.filter(
+            Customer.created_at >= today_start,
+            Customer.created_at < today_start + timedelta(days=1),
+        ).count()
+        baseline_yesterday = organization_customers.filter(
+            Customer.created_at >= yesterday_start,
+            Customer.created_at < today_start,
+        ).count()
+        customers = [
+            Customer(
+                name=f'Daily dashboard customer {suffix}-{index}',
+                organization_id=organization_id,
+                source='dashboard_daily_test',
+                created_at=now,
+            )
+            for index in range(2)
+        ]
+        customers.append(Customer(
+            name=f'Daily dashboard customer {suffix}-yesterday',
+            organization_id=organization_id,
+            source='dashboard_daily_test',
+            created_at=yesterday_start + timedelta(hours=12),
+        ))
+        db.session.add_all(customers)
+        db.session.commit()
+        customer_ids = [customer.id for customer in customers]
+
+    try:
+        response = client.get('/')
+        assert response.status_code == 200
+        page = response.get_data(as_text=True)
+        match = re.search(
+            r'<div class="kpi-label">Khách mới hôm nay</div>\s*'
+            r'<div class="kpi-value">([\d,]+)</div>\s*'
+            r'<div class="small ([^"]+) mt-1">([^<]+)</div>',
+            page,
+        )
+        assert match
+        assert int(match.group(1).replace(',', '')) == baseline_today + 2
+        expected_change, expected_class = _dashboard_customer_daily_change(
+            baseline_today + 2, baseline_yesterday + 1,
+        )
+        assert match.group(2) == expected_class
+        assert match.group(3) == expected_change
+    finally:
+        with app.app_context():
+            for customer_id in customer_ids:
+                customer = db.session.get(Customer, customer_id)
+                if customer:
+                    db.session.delete(customer)
+            db.session.commit()
+
+
+def test_dashboard_daily_customer_change_handles_zero_and_direction():
+    assert _dashboard_customer_daily_change(4, 2) == (
+        'Tăng 2 khách mới (100%) so với hôm qua',
+        'text-success',
+    )
+    assert _dashboard_customer_daily_change(2, 4) == (
+        'Giảm 2 khách mới (50%) so với hôm qua',
+        'text-danger',
+    )
+    assert _dashboard_customer_daily_change(3, 0) == (
+        'Tăng 3 khách mới so với hôm qua',
+        'text-success',
+    )
+    assert _dashboard_customer_daily_change(0, 0) == (
+        'Không đổi so với hôm qua',
+        'text-secondary',
+    )
 
 
 def test_dashboard_customer_trend_chart_supports_day_week_and_month():
