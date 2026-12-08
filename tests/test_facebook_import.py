@@ -17,6 +17,35 @@ def test_database_uses_persistent_project_path():
     assert 'instance' in sqlite_path.lower()
 
 
+def test_customer_column_migration_uses_postgres_timestamp(monkeypatch):
+    import app as app_module
+
+    statements = []
+
+    class EmptyCustomerInspector:
+        def get_columns(self, table_name):
+            assert table_name == 'customer'
+            return []
+
+    with app.app_context():
+        monkeypatch.setattr(
+            app_module, 'inspect', lambda engine: EmptyCustomerInspector(),
+        )
+        monkeypatch.setattr(
+            app_module.db.session,
+            'execute',
+            lambda statement: statements.append(str(statement)),
+        )
+        monkeypatch.setattr(app_module.db.session, 'commit', lambda: None)
+
+        app_module.ensure_customer_columns()
+
+    assert (
+        'ALTER TABLE customer ADD COLUMN phone_source_at TIMESTAMP'
+        in statements
+    )
+
+
 def test_dashboard_route_exposes_crm_summary():
     from app import Customer, Order
 

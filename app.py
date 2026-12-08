@@ -912,7 +912,7 @@ def ensure_customer_columns():
         'points': 'INTEGER DEFAULT 0',
         'assigned_user_id': 'INTEGER',
         'phone_source_page_id': 'VARCHAR(100)',
-        'phone_source_at': 'DATETIME',
+        'phone_source_at': 'TIMESTAMP',
         'auto_assigned_page_id': 'VARCHAR(100)',
     }
     for column_name, column_type in new_columns.items():
