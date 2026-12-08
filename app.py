@@ -8,6 +8,7 @@ from flask import Flask, abort, g, has_app_context, render_template, request, re
 from flask_sqlalchemy import SQLAlchemy
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from sqlalchemy import Integer, String, cast, func, inspect, literal, text
 from sqlalchemy.orm import selectinload
 from sqlalchemy.exc import SQLAlchemyError
@@ -54,6 +55,8 @@ import hmac
 import time
 import threading
 import uuid
+
+MAX_VND_AMOUNT = Decimal('9007199254740991')
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INSTANCE_DIR = os.path.join(BASE_DIR, 'instance')
@@ -4336,19 +4339,30 @@ def calculate_order_commission_breakdown(
             'total_cost': None,
         }
 
-    subtotal = sum(max(item.quantity, 0) * max(item.unit_price, 0) for item in order.items)
-    discount = min(max(order.discount_amount or 0, 0), subtotal)
-    commission = 0
+    zero = Decimal('0')
+    subtotal = sum(
+        (
+            max(Decimal(str(item.quantity or 0)), zero)
+            * max(Decimal(str(item.unit_price or 0)), zero)
+            for item in order.items
+        ),
+        zero,
+    )
+    discount = min(
+        max(Decimal(str(order.discount_amount or 0)), zero),
+        subtotal,
+    )
+    commission = zero
     missing_items = 0
-    net_revenue_total = 0
-    total_cost = 0
+    net_revenue_total = zero
+    total_cost = zero
     lines = []
     for item in order.items:
-        quantity = max(item.quantity, 0)
-        unit_price = max(item.unit_price, 0)
+        quantity = max(Decimal(str(item.quantity or 0)), zero)
+        unit_price = max(Decimal(str(item.unit_price or 0)), zero)
         gross = quantity * unit_price
-        allocated_discount = discount * gross / subtotal if subtotal > 0 else 0
-        net_revenue = max(gross - allocated_discount, 0)
+        allocated_discount = discount * gross / subtotal if subtotal > 0 else zero
+        net_revenue = max(gross - allocated_discount, zero)
         item_id = getattr(item, 'id', None)
         cost_price = (
             cost_price_overrides[item_id]
@@ -4360,8 +4374,8 @@ def calculate_order_commission_breakdown(
         if cost_price is None:
             missing_items += 1
         else:
-            cost_total = quantity * max(cost_price, 0)
-            line_commission = max(net_revenue - cost_total, 0)
+            cost_total = quantity * max(Decimal(str(cost_price)), zero)
+            line_commission = max(net_revenue - cost_total, zero)
             commission += line_commission
             total_cost += cost_total
         net_revenue_total += net_revenue
@@ -4380,7 +4394,7 @@ def calculate_order_commission_breakdown(
             'commission': line_commission,
         })
 
-    if subtotal <= 0:
+    if subtotal <= zero:
         return {
             'commission': None,
             'missing_items': len(order.items),
@@ -4390,8 +4404,11 @@ def calculate_order_commission_breakdown(
             'net_revenue': net_revenue_total,
             'total_cost': total_cost if not missing_items else None,
         }
+    rounded_commission = int(
+        commission.quantize(Decimal('1'), rounding=ROUND_HALF_UP),
+    )
     return {
-        'commission': None if missing_items else round(commission),
+        'commission': None if missing_items else rounded_commission,
         'missing_items': missing_items,
         'lines': lines,
         'subtotal': subtotal,
@@ -4461,10 +4478,15 @@ def parse_commission_amount(value):
             integer_part = integer_text
 
     try:
-        parsed = float(integer_part + ('.' + decimal_part if decimal_part else ''))
-    except ValueError:
+        parsed = Decimal(integer_part + ('.' + decimal_part if decimal_part else ''))
+    except InvalidOperation:
         return None
-    return parsed if math.isfinite(parsed) and parsed >= 0 else None
+    if not parsed.is_finite() or parsed < 0:
+        return None
+    try:
+        return int(parsed.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    except InvalidOperation:
+        return None
 
 
 def parse_commission_quantity(value):
@@ -5000,6 +5022,45 @@ def parse_order_number(value, label):
     return number
 
 
+def parse_vnd_amount(value, label):
+    if isinstance(value, bool):
+        raise ValueError(f'{label} phải là số hợp lệ.')
+    try:
+        amount = Decimal(str(value or 0))
+    except (InvalidOperation, TypeError, ValueError) as error:
+        raise ValueError(f'{label} phải là số hợp lệ.') from error
+    if not amount.is_finite() or amount < 0:
+        raise ValueError(f'{label} phải là số không âm hợp lệ.')
+    try:
+        rounded_amount = amount.quantize(Decimal('1'), rounding=ROUND_HALF_UP)
+    except InvalidOperation as error:
+        raise ValueError(f'{label} vượt quá giới hạn cho phép.') from error
+    if rounded_amount > MAX_VND_AMOUNT:
+        raise ValueError(f'{label} vượt quá giới hạn cho phép.')
+    return int(rounded_amount)
+
+
+def calculate_order_total(items, discount_amount, vat_amount):
+    subtotal = sum(
+        (
+            Decimal(str(item.quantity or 0))
+            * Decimal(str(item.unit_price or 0))
+            for item in items
+        ),
+        Decimal('0'),
+    )
+    total = max(
+        subtotal - Decimal(str(discount_amount or 0)) + Decimal(str(vat_amount or 0)),
+        Decimal('0'),
+    )
+    if total > MAX_VND_AMOUNT:
+        raise ValueError('Tổng tiền vượt quá giới hạn cho phép.')
+    try:
+        return int(total.quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    except InvalidOperation as error:
+        raise ValueError('Tổng tiền vượt quá giới hạn cho phép.') from error
+
+
 def parse_order_items(form):
     fields = (
         form.getlist('product_code'),
@@ -5025,7 +5086,7 @@ def parse_order_items(form):
             product_name=name,
             unit=unit,
             quantity=parse_order_number(quantity, 'Số lượng'),
-            unit_price=parse_order_number(unit_price, 'Đơn giá'),
+            unit_price=parse_vnd_amount(unit_price, 'Đơn giá'),
         ))
     if not items:
         raise ValueError('Hãy nhập ít nhất một sản phẩm.')
@@ -5104,29 +5165,42 @@ def create_order(customer_id):
         }
     if request.method == 'POST':
         try:
-            discount_amount = float(request.form.get('discount_amount') or 0)
-            vat_amount = float(request.form.get('vat_amount') or 0)
-            paid_amount = float(request.form.get('paid_amount') or 0)
-        except ValueError:
-            flash('Chiết khấu, VAT và số tiền đã thu cần là số hợp lệ.', 'danger')
-            return redirect(url_for('create_order', customer_id=customer_id))
-        if not all(math.isfinite(value) for value in (discount_amount, vat_amount, paid_amount)) or paid_amount < 0:
-            flash('Số tiền đã thu phải là số không âm hợp lệ.', 'danger')
+            discount_amount = parse_vnd_amount(
+                request.form.get('discount_amount'), 'Chiết khấu',
+            )
+            vat_amount = parse_vnd_amount(request.form.get('vat_amount'), 'VAT')
+            paid_amount = parse_vnd_amount(
+                request.form.get('paid_amount'), 'Số tiền đã thu',
+            )
+        except ValueError as error:
+            flash(str(error), 'danger')
             return redirect(url_for('create_order', customer_id=customer_id))
         items = []
         for code, name, unit, qty, price in zip(request.form.getlist('product_code'), request.form.getlist('product_name'), request.form.getlist('unit'), request.form.getlist('quantity'), request.form.getlist('unit_price')):
             if not name.strip():
                 continue
             try:
-                item = OrderItem(product_code=code.strip(), product_name=name.strip(), unit=unit.strip(), quantity=max(float(qty or 0), 0), unit_price=max(float(price or 0), 0))
-            except ValueError:
-                flash('Số lượng và đơn giá phải là số hợp lệ.', 'danger')
+                item = OrderItem(
+                    product_code=code.strip(),
+                    product_name=name.strip(),
+                    unit=unit.strip(),
+                    quantity=parse_order_number(qty, 'Số lượng'),
+                    unit_price=parse_vnd_amount(price, 'Đơn giá'),
+                )
+            except ValueError as error:
+                flash(str(error), 'danger')
                 return redirect(url_for('create_order', customer_id=customer_id))
             items.append(item)
         if not items:
             flash('Hãy nhập ít nhất một sản phẩm.', 'danger')
             return redirect(url_for('create_order', customer_id=customer_id))
-        total_amount = max(sum(item.quantity * item.unit_price for item in items) - max(discount_amount, 0) + max(vat_amount, 0), 0)
+        try:
+            total_amount = calculate_order_total(
+                items, discount_amount, vat_amount,
+            )
+        except ValueError as error:
+            flash(str(error), 'danger')
+            return redirect(url_for('create_order', customer_id=customer_id))
         customer_created = False
         if customer is None:
             try:
@@ -5258,10 +5332,13 @@ def edit_order(order_id):
             flash('Trạng thái đơn hàng không hợp lệ.', 'danger')
             return redirect(url_for('edit_order', order_id=order.id))
         try:
-            discount_amount = parse_order_number(request.form.get('discount_amount'), 'Chiết khấu')
-            vat_amount = parse_order_number(request.form.get('vat_amount'), 'VAT')
-            paid_amount = parse_order_number(request.form.get('paid_amount'), 'Số tiền đã thu')
+            discount_amount = parse_vnd_amount(request.form.get('discount_amount'), 'Chiết khấu')
+            vat_amount = parse_vnd_amount(request.form.get('vat_amount'), 'VAT')
+            paid_amount = parse_vnd_amount(request.form.get('paid_amount'), 'Số tiền đã thu')
             items = parse_order_items(request.form)
+            total_amount = calculate_order_total(
+                items, discount_amount, vat_amount,
+            )
         except ValueError as error:
             flash(str(error), 'danger')
             return redirect(url_for('edit_order', order_id=order.id))
@@ -5307,10 +5384,9 @@ def edit_order(order_id):
 
         order.items.clear()
         order.items.extend(items)
-        subtotal = sum(item.quantity * item.unit_price for item in items)
         order.discount_amount = discount_amount
         order.vat_amount = vat_amount
-        order.total_amount = max(subtotal - discount_amount + vat_amount, 0)
+        order.total_amount = total_amount
         previous_paid_amount = order.paid_amount or 0
         order.paid_amount = paid_amount
         order.status = status
@@ -5647,12 +5723,11 @@ def update_order_payment(order_id):
     if current_user().role != 'admin' and order.sales_user_id != current_user().id:
         return 'Bạn không có quyền cập nhật thanh toán cho đơn này.', 403
     try:
-        paid_amount = float(request.form.get('paid_amount') or 0)
-    except ValueError:
-        flash('Số tiền đã thu phải là số hợp lệ.', 'danger')
-        return redirect(url_for('commission_order_detail', order_id=order.id))
-    if not math.isfinite(paid_amount) or paid_amount < 0:
-        flash('Số tiền đã thu phải là số không âm hợp lệ.', 'danger')
+        paid_amount = parse_vnd_amount(
+            request.form.get('paid_amount'), 'Số tiền đã thu',
+        )
+    except ValueError as error:
+        flash(str(error), 'danger')
         return redirect(url_for('commission_order_detail', order_id=order.id))
     if order.payment and order.payment.status == 'pending' and order.paid_amount != paid_amount:
         if order.payment.payment_method == 'payos' and order.payment.checkout_url:
@@ -7896,23 +7971,28 @@ def api_create_order():
                 product_name=product_name,
                 unit=unit,
                 quantity=parse_order_number(ri.get('quantity'), 'Số lượng'),
-                unit_price=parse_order_number(ri.get('unit_price'), 'Đơn giá'),
+                unit_price=parse_vnd_amount(ri.get('unit_price'), 'Đơn giá'),
             )
         except ValueError as error:
             return {'error': str(error)}, 400
         items.append(item)
     try:
-        discount = max(float(data.get('discount_amount') or 0), 0)
-        vat = max(float(data.get('vat_amount') or 0), 0)
-        paid_amount = float(data.get('paid_amount') or 0)
-    except (ValueError, TypeError):
+        discount = parse_vnd_amount(data.get('discount_amount'), 'Chiết khấu')
+        vat = parse_vnd_amount(data.get('vat_amount'), 'VAT')
+        paid_amount = parse_vnd_amount(
+            data.get('paid_amount'), 'Số tiền đã thu',
+        )
+    except ValueError as error:
+        return {'error': str(error)}, 400
+    except TypeError:
         return {'error': 'Chiết khấu, VAT hoặc số tiền đã thu không hợp lệ.'}, 400
-    if not all(math.isfinite(value) for value in (discount, vat, paid_amount)) or paid_amount < 0:
-        return {'error': 'Số tiền đã thu phải là số không âm hợp lệ.'}, 400
     status = data.get('status') or 'Mới'
     if status not in ORDER_STATUSES:
         return {'error': 'Trạng thái đơn hàng không hợp lệ.'}, 400
-    total = max(sum(i.quantity * i.unit_price for i in items) - discount + vat, 0)
+    try:
+        total = calculate_order_total(items, discount, vat)
+    except ValueError as error:
+        return {'error': str(error)}, 400
     api_user = api_current_user()
     if c is None:
         customer_location = str(data.get('customer_location') or '').strip()

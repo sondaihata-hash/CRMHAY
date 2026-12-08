@@ -13,6 +13,8 @@ WATCHDOG_LOG = INSTANCE_DIR / "server.watchdog.log"
 SERVER_SCRIPT = BASE_DIR / "scripts" / "serve_crm.py"
 HEALTH_URL = "http://127.0.0.1:5000/healthz"
 CHECK_INTERVAL = 5
+MAX_UNHEALTHY_CHECKS = 3
+STARTUP_GRACE_SECONDS = 90
 STALE_LOCK_SECONDS = 3600
 
 
@@ -82,6 +84,57 @@ def start_server():
         )
 
 
+def stop_server(server_process):
+    if server_process.poll() is None:
+        server_process.terminate()
+    try:
+        server_process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        server_process.kill()
+        server_process.wait()
+
+
+def supervise_once(server_process, unhealthy_checks, server_started_at):
+    if is_deployment_in_progress():
+        return server_process, unhealthy_checks, server_started_at
+
+    if is_server_healthy():
+        if server_process is not None and server_process.poll() is not None:
+            return None, 0, None
+        return server_process, 0, server_started_at
+
+    if server_process is not None and server_process.poll() is None:
+        if (
+            server_started_at is not None
+            and time.monotonic() - server_started_at < STARTUP_GRACE_SECONDS
+        ):
+            return server_process, 0, server_started_at
+        unhealthy_checks += 1
+        if unhealthy_checks < MAX_UNHEALTHY_CHECKS:
+            return server_process, unhealthy_checks, server_started_at
+        stop_server(server_process)
+        write_log(
+            f"Restarting CRM server process {server_process.pid} "
+            "after repeated health-check failures."
+        )
+        return None, 0, None
+
+    if server_process is not None:
+        write_log(
+            f"CRM server process {server_process.pid} exited with "
+            f"code {server_process.returncode}."
+        )
+
+    try:
+        server_process = start_server()
+        server_started_at = time.monotonic()
+        write_log(f"Started CRM server process {server_process.pid}.")
+        return server_process, 0, server_started_at
+    except OSError as error:
+        write_log(f"Could not start CRM server: {type(error).__name__}.")
+        return None, 0, None
+
+
 def main():
     INSTANCE_DIR.mkdir(parents=True, exist_ok=True)
     singleton = acquire_singleton()
@@ -89,27 +142,14 @@ def main():
         return
 
     server_process = None
+    unhealthy_checks = 0
+    server_started_at = None
     while True:
-        if is_deployment_in_progress():
-            time.sleep(CHECK_INTERVAL)
-            continue
-
-        if is_server_healthy():
-            if server_process is not None and server_process.poll() is not None:
-                server_process = None
-            time.sleep(CHECK_INTERVAL)
-            continue
-
-        if server_process is not None and server_process.poll() is None:
-            time.sleep(CHECK_INTERVAL)
-            continue
-
-        try:
-            server_process = start_server()
-            write_log(f"Started CRM server process {server_process.pid}.")
-        except OSError as error:
-            write_log(f"Could not start CRM server: {type(error).__name__}.")
-            server_process = None
+        server_process, unhealthy_checks, server_started_at = supervise_once(
+            server_process,
+            unhealthy_checks,
+            server_started_at,
+        )
         time.sleep(CHECK_INTERVAL)
 
 

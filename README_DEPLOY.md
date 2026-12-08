@@ -17,8 +17,11 @@ shortcut trong Startup của tài khoản production để chạy `run.cmd` cùn
 `scripts/run_crm_watchdog.py`; runner và watchdog sẽ kế thừa cấu hình môi
 trường của tài khoản đó.
 Watchdog tự chạy Waitress lại nếu ứng dụng dừng; tiến trình CRM do watchdog
-quản lý nên tiếp tục chạy sau khi job GitHub Actions kết thúc. Runner/watchdog
-chỉ chạy khi tài khoản đã đăng nhập; máy phải bật và có kết nối mạng.
+quản lý nên tiếp tục chạy sau khi job GitHub Actions kết thúc. Watchdog kiểm
+tra `/healthz` mỗi 5 giây, chờ tối đa 90 giây khi khởi động và khởi động lại
+tiến trình sau 3 lần kiểm tra liên tiếp thất bại; watchdog không can thiệp khi
+đang triển khai. Runner/watchdog chỉ chạy khi tài khoản đã đăng nhập; máy phải
+bật và có kết nối mạng.
 `scripts/deploy_windows.ps1` cài dependencies, giữ nguyên thư mục `instance`,
 sao lưu phiên bản đã triển khai, khóa watchdog trong lúc cập nhật và chỉ xóa
 bản sao lưu sau khi `/readyz` trả HTTP 200; nếu triển khai lỗi, script khôi
@@ -372,3 +375,8 @@ không tính lỗ của dòng hàng thành hoa hồng âm. Nếu thiếu giá v�
 Admin có thể điều chỉnh hoa hồng cho đơn đủ điều kiện, bắt buộc ghi lý do và có
 nhật ký kiểm toán. Sales chỉ xem hoa hồng của các đơn được gắn với tài khoản của
 mình; Admin xem tổng hợp trong tổ chức.
+
+Các khoản tiền VND nhập từ web/mobile được chuẩn hóa về đồng nguyên gần nhất
+(0,5 đồng trở lên làm tròn lên); số lượng sản phẩm vẫn hỗ trợ phần thập phân.
+Để giữ chính xác khi lưu vào các cột tiền hiện tại, mỗi khoản không được vượt
+quá 9.007.199.254.740.991 đồng.
