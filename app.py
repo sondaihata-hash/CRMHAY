@@ -3975,7 +3975,9 @@ def customers():
         customer_query = customer_query.filter(db.or_(*search_filters))
 
     page = max(request.args.get('page', 1, type=int), 1)
-    pagination = customer_query.order_by(*customer_sort_order(sort)).paginate(
+    pagination = customer_query.options(
+        selectinload(Customer.assigned_user),
+    ).order_by(*customer_sort_order(sort)).paginate(
         page=page, per_page=50, error_out=False,
     )
     facebook_customer_count = customer_query.filter(

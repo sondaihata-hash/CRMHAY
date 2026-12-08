@@ -128,11 +128,12 @@
       </div>
     </div>
     <div id="customerList" class="table-responsive customer-list-scroll">
-      <table class="table mb-0 align-middle customer-table-fixed">
+      <table class="table mb-0 align-middle customer-table-fixed{% if is_admin %} customer-table-admin{% endif %}">
         <colgroup>
           {% if is_admin %}<col style="width: 46px;">{% endif %}
           <col style="width: 90px;">
           <col style="width: 280px;">
+          {% if is_admin %}<col style="width: 150px;">{% endif %}
           <col style="width: 140px;">
           <col style="width: 160px;">
           <col style="width: 140px;">
@@ -149,6 +150,7 @@
             {% endif %}
             <th scope="col">#</th>
             <th scope="col">Tên Khách</th>
+            {% if is_admin %}<th scope="col">Sales phụ trách</th>{% endif %}
             <th scope="col">Nơi ở</th>
             <th scope="col">Page</th>
             <th scope="col">Số điện thoại</th>
@@ -195,6 +197,15 @@
                 </div>
               </div>
             </td>
+            {% if is_admin %}
+            <td>
+              {% if c.assigned_user %}
+                <small class="fw-semibold">{{ c.assigned_user.username }}</small>
+              {% else %}
+                <small class="text-muted">Chưa phân công</small>
+              {% endif %}
+            </td>
+            {% endif %}
             <td>
               {% if c.location %}
                 <small class="text-muted customer-location-cell">{{ c.location }}</small>
@@ -252,7 +263,7 @@
           </tr>
           {% else %}
           <tr>
-            <td colspan="{{ 11 if is_admin else 10 }}" class="text-center text-muted py-4">Không có khách hàng nào.</td>
+            <td colspan="{{ 12 if is_admin else 10 }}" class="text-center text-muted py-4">Không có khách hàng nào.</td>
           </tr>
           {% endfor %}
         </tbody>
@@ -298,7 +309,7 @@
   <style>
     .customer-table-fixed {
       width: 100%;
-      min-width: {{ '1646px' if is_admin else '1600px' }};
+      min-width: {{ '1796px' if is_admin else '1600px' }};
       table-layout: fixed;
     }
 
@@ -309,16 +320,26 @@
       overflow-wrap: anywhere;
     }
 
-    .customer-table-fixed th:nth-child(1),
-    .customer-table-fixed td:nth-child(1),
-    .customer-table-fixed th:nth-child(5),
-    .customer-table-fixed td:nth-child(5),
-    .customer-table-fixed th:nth-child(6),
-    .customer-table-fixed td:nth-child(6),
-    .customer-table-fixed th:nth-child(8),
-    .customer-table-fixed td:nth-child(8),
-    .customer-table-fixed th:nth-child(9),
-    .customer-table-fixed td:nth-child(9) {
+    .customer-table-fixed:not(.customer-table-admin) th:nth-child(1),
+    .customer-table-fixed:not(.customer-table-admin) td:nth-child(1),
+    .customer-table-fixed:not(.customer-table-admin) th:nth-child(5),
+    .customer-table-fixed:not(.customer-table-admin) td:nth-child(5),
+    .customer-table-fixed:not(.customer-table-admin) th:nth-child(6),
+    .customer-table-fixed:not(.customer-table-admin) td:nth-child(6),
+    .customer-table-fixed:not(.customer-table-admin) th:nth-child(8),
+    .customer-table-fixed:not(.customer-table-admin) td:nth-child(8),
+    .customer-table-fixed:not(.customer-table-admin) th:nth-child(9),
+    .customer-table-fixed:not(.customer-table-admin) td:nth-child(9),
+    .customer-table-admin th:nth-child(2),
+    .customer-table-admin td:nth-child(2),
+    .customer-table-admin th:nth-child(7),
+    .customer-table-admin td:nth-child(7),
+    .customer-table-admin th:nth-child(8),
+    .customer-table-admin td:nth-child(8),
+    .customer-table-admin th:nth-child(10),
+    .customer-table-admin td:nth-child(10),
+    .customer-table-admin th:nth-child(11),
+    .customer-table-admin td:nth-child(11) {
       white-space: nowrap;
     }
 
