@@ -5132,17 +5132,50 @@ def update_sales_group_link(group_id):
 def orders():
     status = (request.args.get('status') or '').strip()
     q = (request.args.get('q') or '').strip()
-    query = Order.query.join(Customer).filter(
+    payment_filter = request.args.get('payment', 'all')
+    if payment_filter not in {'all', 'unpaid', 'partial', 'paid'}:
+        payment_filter = 'all'
+
+    base_query = Order.query.join(Customer).filter(
         Order.organization_id == active_organization_id(),
         Customer.id.in_(visible_customer_query().with_entities(Customer.id)),
     )
+    query = base_query
     if status:
         query = query.filter(Order.status == status)
     if q:
         query = query.filter(db.or_(Order.code.contains(q), Customer.name.contains(q), Customer.phone.contains(q)))
-    order_items = query.order_by(Order.created_at.desc()).all()
-    statuses = [item[0] for item in db.session.query(Order.status).distinct().order_by(Order.status).all()]
-    return render_template('orders.html', orders=order_items, statuses=statuses, status=status, q=q)
+    if payment_filter == 'unpaid':
+        query = query.filter(Order.paid_amount <= 0)
+    elif payment_filter == 'partial':
+        query = query.filter(
+            Order.paid_amount > 0,
+            Order.paid_amount < Order.total_amount,
+        )
+    elif payment_filter == 'paid':
+        query = query.filter(Order.paid_amount >= Order.total_amount)
+
+    statuses = [
+        item[0] for item in base_query.with_entities(Order.status)
+        .distinct().order_by(Order.status).all()
+    ]
+    page = max(request.args.get('page', 1, type=int), 1)
+    pagination = query.options(
+        selectinload(Order.customer),
+        selectinload(Order.items),
+    ).order_by(
+        Order.created_at.desc(),
+        Order.id.desc(),
+    ).paginate(page=page, per_page=50, error_out=False)
+    return render_template(
+        'orders.html',
+        orders=pagination.items,
+        pagination=pagination,
+        statuses=statuses,
+        status=status,
+        q=q,
+        payment_filter=payment_filter,
+    )
 
 
 ORDER_STATUSES = ('Mới', 'Đang xử lý', 'Đang giao', 'Hoàn tất', 'Đã hủy', 'Đã gửi sản xuất')

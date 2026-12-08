@@ -10,7 +10,7 @@
 
   <div class="panel p-3 mb-4">
     <form method="get" class="row g-2">
-      <div class="col-md-7">
+      <div class="col-md-4">
         <input class="form-control" name="q" value="{{ q }}" placeholder="Tìm mã đơn, tên hoặc số điện thoại">
       </div>
       <div class="col-md-3">
@@ -21,6 +21,14 @@
           {% endfor %}
         </select>
       </div>
+      <div class="col-md-3">
+        <select class="form-select" name="payment" aria-label="Lọc theo thanh toán">
+          <option value="all" {% if payment_filter == 'all' %}selected{% endif %}>Mọi tình trạng thanh toán</option>
+          <option value="unpaid" {% if payment_filter == 'unpaid' %}selected{% endif %}>Chưa thanh toán</option>
+          <option value="partial" {% if payment_filter == 'partial' %}selected{% endif %}>Thanh toán một phần</option>
+          <option value="paid" {% if payment_filter == 'paid' %}selected{% endif %}>Đã thanh toán đủ</option>
+        </select>
+      </div>
       <div class="col-md-2 d-grid">
         <button class="btn secondary-btn" type="submit">Lọc dữ liệu</button>
       </div>
@@ -29,7 +37,7 @@
 
   <section class="panel table-card">
     <div class="customer-list-toolbar">
-      <span>{{ orders|length }} đơn hàng được tìm thấy</span>
+      <span>Đang hiển thị {{ orders|length }} / {{ pagination.total }} đơn hàng</span>
       <span class="text-secondary">Sắp xếp theo thời gian mới nhất</span>
     </div>
 
@@ -42,7 +50,10 @@
               <strong>{{ order.code }}</strong>
               <small class="d-block text-secondary">{{ order.items|length }} sản phẩm</small>
             </div>
-            <strong class="text-nowrap">{{ '{:,.0f}'.format(order.total_amount) }} đ</strong>
+            <div class="text-end">
+              <strong class="text-nowrap">{{ '{:,.0f}'.format(order.total_amount) }} đ</strong>
+              <small class="d-block text-secondary">Đã thu {{ '{:,.0f}'.format(order.paid_amount or 0) }} đ</small>
+            </div>
           </div>
           <div class="mt-3">
             <a class="text-decoration-none fw-semibold" href="/customers/{{ order.customer.id }}">{{ order.customer.name }}</a>
@@ -127,7 +138,10 @@
                   </select>
                 </form>
               </td>
-              <td class="text-end fw-semibold">{{ '{:,.0f}'.format(order.total_amount) }} đ</td>
+              <td class="text-end fw-semibold">
+                {{ '{:,.0f}'.format(order.total_amount) }} đ
+                <small class="d-block text-secondary fw-normal">Đã thu {{ '{:,.0f}'.format(order.paid_amount or 0) }} đ</small>
+              </td>
               <td class="text-center">
                 {% if order.status == 'Hoàn tất' and order.points_awarded > 0 %}
                   <span class="badge bg-warning text-dark">+{{ order.points_awarded }} điểm</span>
@@ -157,6 +171,30 @@
         </tbody>
       </table>
     </div>
+
+    {% if pagination.pages > 1 %}
+      <nav class="p-3" aria-label="Phân trang đơn hàng">
+        <ul class="pagination mb-0 justify-content-end">
+          {% if pagination.has_prev %}
+            <li class="page-item">
+              <a class="page-link" rel="prev" href="{{ url_for('orders', page=pagination.prev_num, q=q, status=status, payment=payment_filter) }}">Trước</a>
+            </li>
+          {% else %}
+            <li class="page-item disabled"><span class="page-link">Trước</span></li>
+          {% endif %}
+          <li class="page-item disabled">
+            <span class="page-link">Trang {{ pagination.page }} / {{ pagination.pages }}</span>
+          </li>
+          {% if pagination.has_next %}
+            <li class="page-item">
+              <a class="page-link" rel="next" href="{{ url_for('orders', page=pagination.next_num, q=q, status=status, payment=payment_filter) }}">Sau</a>
+            </li>
+          {% else %}
+            <li class="page-item disabled"><span class="page-link">Sau</span></li>
+          {% endif %}
+        </ul>
+      </nav>
+    {% endif %}
   </section>
 
   <style>
