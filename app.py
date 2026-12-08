@@ -2995,6 +2995,17 @@ def _dashboard_customer_daily_change(today_count, yesterday_count):
     )
 
 
+VIETNAM_UTC_OFFSET = timedelta(hours=7)
+
+
+def _dashboard_local_date(utc_now=None):
+    return ((utc_now or datetime.utcnow()) + VIETNAM_UTC_OFFSET).date()
+
+
+def _dashboard_utc_start_for_local_date(local_date):
+    return datetime.combine(local_date, datetime.min.time()) - VIETNAM_UTC_OFFSET
+
+
 def _dashboard_customer_trend(customer_query, period, today):
     if period == 'day':
         first_bucket = today - timedelta(days=13)
@@ -3032,26 +3043,30 @@ def _dashboard_customer_trend(customer_query, period, today):
 
     dialect = db.engine.dialect.name
     if dialect == 'postgresql':
-        bucket_expression = func.date_trunc(period, Customer.created_at)
+        local_created_at = Customer.created_at + text("INTERVAL '7 hours'")
+        bucket_expression = func.date_trunc(period, local_created_at)
     elif dialect == 'sqlite':
+        local_created_at = func.datetime(Customer.created_at, '+7 hours')
         if period == 'week':
             weekday_offset = (
-                cast(func.strftime('%w', Customer.created_at), Integer) + 6
+                cast(func.strftime('%w', local_created_at), Integer) + 6
             ) % 7
             week_modifier = literal('-').concat(
                 cast(weekday_offset, String),
             ).concat(literal(' days'))
-            bucket_expression = func.date(Customer.created_at, week_modifier)
+            bucket_expression = func.date(local_created_at, week_modifier)
         else:
             bucket_format = '%Y-%m-%d' if period == 'day' else '%Y-%m'
-            bucket_expression = func.strftime(bucket_format, Customer.created_at)
+            bucket_expression = func.strftime(bucket_format, local_created_at)
     else:
         raise RuntimeError(
             f'Dashboard customer trends are not supported on {dialect}.'
         )
 
-    start_datetime = datetime.combine(previous_bucket, datetime.min.time())
-    end_datetime = datetime.combine(today + timedelta(days=1), datetime.min.time())
+    start_datetime = _dashboard_utc_start_for_local_date(previous_bucket)
+    end_datetime = _dashboard_utc_start_for_local_date(
+        today + timedelta(days=1),
+    )
     grouped_counts = customer_query.with_entities(
         bucket_expression, func.count(Customer.id),
     ).filter(
@@ -3119,6 +3134,7 @@ def index():
         return render_template('landing.html')
 
     now = datetime.utcnow()
+    dashboard_today = _dashboard_local_date(now)
     customer_trend_period = request.args.get('customer_period', 'day')
     trend_period_options = {
         'day': 'Ngày',
@@ -3130,9 +3146,13 @@ def index():
         customer_trend_period = 'day'
 
     month_start = datetime(now.year, now.month, 1)
-    today_start = datetime.combine(now.date(), datetime.min.time())
-    tomorrow_start = today_start + timedelta(days=1)
-    yesterday_start = today_start - timedelta(days=1)
+    today_start = _dashboard_utc_start_for_local_date(dashboard_today)
+    tomorrow_start = _dashboard_utc_start_for_local_date(
+        dashboard_today + timedelta(days=1),
+    )
+    yesterday_start = _dashboard_utc_start_for_local_date(
+        dashboard_today - timedelta(days=1),
+    )
     customer_query = visible_customer_query()
     today_customer_count = customer_query.filter(
         Customer.created_at >= today_start,
@@ -3148,7 +3168,7 @@ def index():
         )
     )
     customer_trend_buckets = _dashboard_customer_trend(
-        customer_query, customer_trend_period, now.date(),
+        customer_query, customer_trend_period, dashboard_today,
     )
     order_query = Order.query.join(Customer).filter(
         Order.organization_id == active_organization_id(),

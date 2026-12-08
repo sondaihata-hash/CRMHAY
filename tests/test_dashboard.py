@@ -3,8 +3,9 @@ import re
 import uuid
 
 from app import (
-    Customer, Order, Reminder, User, _dashboard_customer_daily_change, app,
-    db, default_organization_id,
+    Customer, Order, Reminder, User, _dashboard_customer_daily_change,
+    _dashboard_customer_trend, _dashboard_local_date,
+    _dashboard_utc_start_for_local_date, app, db, default_organization_id,
 )
 from auth_helpers import login_admin
 
@@ -78,8 +79,11 @@ def test_dashboard_daily_customer_kpi_counts_today_and_compares_yesterday():
     suffix = uuid.uuid4().hex[:12]
     client = login_admin(app.test_client())
     now = datetime.utcnow()
-    today_start = datetime.combine(now.date(), datetime.min.time())
-    yesterday_start = today_start - timedelta(days=1)
+    local_today = _dashboard_local_date(now)
+    today_start = _dashboard_utc_start_for_local_date(local_today)
+    yesterday_start = _dashboard_utc_start_for_local_date(
+        local_today - timedelta(days=1),
+    )
 
     with app.app_context():
         admin = User.query.filter_by(username='test_admin').first()
@@ -103,7 +107,10 @@ def test_dashboard_daily_customer_kpi_counts_today_and_compares_yesterday():
                 name=f'Daily dashboard customer {suffix}-{index}',
                 organization_id=organization_id,
                 source='dashboard_daily_test',
-                created_at=now,
+                created_at=(
+                    today_start + timedelta(hours=6, minutes=24)
+                    if index == 0 else now
+                ),
             )
             for index in range(2)
         ]
@@ -140,6 +147,47 @@ def test_dashboard_daily_customer_kpi_counts_today_and_compares_yesterday():
                 customer = db.session.get(Customer, customer_id)
                 if customer:
                     db.session.delete(customer)
+            db.session.commit()
+
+
+def test_dashboard_customer_trend_counts_early_morning_as_vietnam_today():
+    suffix = uuid.uuid4().hex[:12]
+    now = datetime.utcnow()
+    local_today = _dashboard_local_date(now)
+    today_start = _dashboard_utc_start_for_local_date(local_today)
+
+    with app.app_context():
+        admin = User.query.filter_by(username='test_admin').first()
+        organization_id = (
+            admin.organization_id if admin and admin.organization_id
+            else default_organization_id()
+        )
+        customer = Customer(
+            name=f'Dashboard Vietnam timezone {suffix}',
+            organization_id=organization_id,
+            source=f'dashboard_vn_tz_{suffix}',
+            created_at=today_start + timedelta(hours=6, minutes=24),
+        )
+        db.session.add(customer)
+        db.session.commit()
+        customer_id = customer.id
+        trend = _dashboard_customer_trend(
+            Customer.query.filter_by(
+                organization_id=organization_id,
+                source=f'dashboard_vn_tz_{suffix}',
+            ),
+            'day',
+            local_today,
+        )
+
+    try:
+        assert trend[-1]['label'] == local_today.strftime('%d/%m/%Y')
+        assert trend[-1]['count'] == 1
+    finally:
+        with app.app_context():
+            customer = db.session.get(Customer, customer_id)
+            if customer:
+                db.session.delete(customer)
             db.session.commit()
 
 
