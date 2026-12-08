@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import uuid
+from datetime import datetime
 
 from sqlalchemy import create_engine, inspect, text
 
@@ -330,7 +331,7 @@ def test_facebook_webhook_verifies_signature_and_deduplicates_messages(monkeypat
                     'timestamp': 1767323045000,
                     'message': {
                         'mid': f'WEBHOOK_MESSAGE_{suffix}',
-                        'text': 'Khách vừa gửi tin',
+                        'text': 'Khách vừa gửi tin, SĐT 0902222333',
                     },
                 }],
             }],
@@ -365,8 +366,10 @@ def test_facebook_webhook_verifies_signature_and_deduplicates_messages(monkeypat
             customer = db.session.get(Customer, fixture['customer_id'])
             assert message_count == 1
             assert conversation.is_unread is True
-            assert conversation.last_message_text == 'Khách vừa gửi tin'
+            assert conversation.last_message_text == 'Khách vừa gửi tin, SĐT 0902222333'
             assert customer.assigned_user_id == fixture['sales_id']
+            assert customer.phone == '0902222333'
+            assert customer.phone_source_page_id == fixture['page_id']
     finally:
         with app.app_context():
             FacebookInboxMessage.query.filter(
@@ -390,6 +393,7 @@ def test_page_sales_assignment_updates_matching_customers_and_future_imports():
     similar_page_id = f'SIMILAR_PAGE_{suffix}'
     imported_target_id = f'ASSIGN_TARGET_{suffix}'
     imported_similar_id = f'ASSIGN_SIMILAR_{suffix}'
+    cross_page_facebook_id = f'CROSS_PAGE_{suffix}'
     client = login_admin(app.test_client())
     similar_customer_id = None
     target_page_record_id = None
@@ -414,7 +418,21 @@ def test_page_sales_assignment_updates_matching_customers_and_future_imports():
                 page_name=similar_page.page_name,
                 source='facebook',
             )
-            db.session.add_all([similar_page, similar_customer])
+            cross_page_customer = Customer(
+                organization_id=fixture['organization_id'],
+                name=f'Cross Page Customer {suffix}',
+                facebook_id=cross_page_facebook_id,
+                phone='0901111222',
+                page_name=target_page_name,
+                phone_source_page_id=fixture['page_id'],
+                phone_source_at=datetime(2026, 1, 1, 10, 0),
+                assigned_user_id=fixture['sales_id'],
+                auto_assigned_page_id=fixture['page_id'],
+                source='facebook',
+            )
+            db.session.add_all([
+                similar_page, similar_customer, cross_page_customer,
+            ])
             db.session.commit()
             similar_customer_id = similar_customer.id
             target_page_record_id = page.id
@@ -434,6 +452,7 @@ def test_page_sales_assignment_updates_matching_customers_and_future_imports():
             page = db.session.get(FacebookInboxPage, target_page_record_id)
             assert page.assigned_user_id == fixture['sales_id']
             assert target_customer.assigned_user_id == fixture['sales_id']
+            assert target_customer.auto_assigned_page_id == fixture['page_id']
             assert similar_customer.assigned_user_id is None
 
             imported, updated = import_facebook_messages([
@@ -466,7 +485,51 @@ def test_page_sales_assignment_updates_matching_customers_and_future_imports():
                 facebook_id=imported_similar_id,
             ).one()
             assert target_import.assigned_user_id == fixture['sales_id']
+            assert target_import.auto_assigned_page_id == fixture['page_id']
             assert similar_import.assigned_user_id is None
+
+            imported, updated = import_facebook_messages([
+                {
+                    'name': f'Cross Page Customer {suffix}',
+                    'facebook_id': cross_page_facebook_id,
+                    'conversation_id': f'CROSS_PAGE_CONV_{suffix}',
+                    'page_id': similar_page_id,
+                    'page_name': f'{target_page_name} Similar',
+                    'phone': '0987654321',
+                    'phone_source_at': '2026-02-01T10:00:00',
+                    'message': 'Số điện thoại 0987654321',
+                },
+            ], page_sales_assignments=get_facebook_page_sales_assignments(
+                fixture['organization_id'],
+            ))
+            assert (imported, updated) == (0, 1)
+            cross_page_customer = Customer.query.filter_by(
+                organization_id=fixture['organization_id'],
+                facebook_id=cross_page_facebook_id,
+            ).one()
+            assert cross_page_customer.phone_source_page_id == similar_page_id
+            assert cross_page_customer.phone_source_at == datetime(2026, 2, 1, 10, 0)
+            assert cross_page_customer.page_name == f'{target_page_name} Similar'
+            assert cross_page_customer.assigned_user_id is None
+            assert cross_page_customer.auto_assigned_page_id is None
+
+            import_facebook_messages([
+                {
+                    'name': f'Cross Page Customer {suffix}',
+                    'facebook_id': cross_page_facebook_id,
+                    'conversation_id': f'OLDER_TARGET_CONV_{suffix}',
+                    'page_id': fixture['page_id'],
+                    'page_name': target_page_name,
+                    'phone': '0901111222',
+                    'phone_source_at': '2026-01-15T10:00:00',
+                    'message': 'Số điện thoại 0901111222',
+                },
+            ], page_sales_assignments=get_facebook_page_sales_assignments(
+                fixture['organization_id'],
+            ))
+            db.session.refresh(cross_page_customer)
+            assert cross_page_customer.phone_source_page_id == similar_page_id
+            assert cross_page_customer.assigned_user_id is None
     finally:
         with app.app_context():
             db.session.query(AuditLog).filter_by(
@@ -477,6 +540,7 @@ def test_page_sales_assignment_updates_matching_customers_and_future_imports():
                 Customer.organization_id == fixture['organization_id'],
                 Customer.facebook_id.in_([
                     imported_target_id, imported_similar_id,
+                    cross_page_facebook_id,
                 ]),
             ).delete(synchronize_session=False)
             if similar_customer_id:

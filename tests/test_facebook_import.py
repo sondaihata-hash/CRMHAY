@@ -507,6 +507,31 @@ def test_import_does_not_merge_different_fb_users_with_same_name():
         db.session.commit()
 
 
+def test_extract_latest_customer_phone_returns_page_and_message_time():
+    from app import extract_latest_customer_phone
+
+    phone, message_at = extract_latest_customer_phone([
+        {
+            'from': {'id': 'PAGE_PHONE_TEST'},
+            'message': 'Page hotline 0901111222',
+            'created_time': '2026-08-03T12:00:00+0000',
+        },
+        {
+            'from': {'id': 'CUSTOMER_PHONE_TEST'},
+            'message': 'Liên hệ 0901111222',
+            'created_time': '2026-08-03T10:00:00+0000',
+        },
+        {
+            'from': {'id': 'CUSTOMER_PHONE_TEST'},
+            'message': 'Số mới 0987654321',
+            'created_time': '2026-08-03T11:00:00+0000',
+        },
+    ], 'PAGE_PHONE_TEST')
+
+    assert phone == '0987654321'
+    assert message_at == datetime(2026, 8, 3, 11, 0)
+
+
 def test_conversations_with_image_only_not_skipped():
     """Conversations where latest message is image-only but earlier message has phone → imported."""
     import unittest.mock as mock
@@ -1189,6 +1214,8 @@ def test_facebook_sync_persists_each_customer_before_fetching_next_page():
                 facebook_id=first_customer_id,
             ).one()
             assert customer.phone == '0912345678'
+            assert customer.phone_source_page_id == page_id
+            assert customer.phone_source_at == datetime(2026, 8, 3, 10, 0)
             cursor = FacebookSyncCursor.query.filter_by(
                 organization_id=organization_id,
                 page_id=page_id,
@@ -1218,10 +1245,12 @@ def test_facebook_sync_persists_each_customer_before_fetching_next_page():
             job = SyncJob.query.filter_by(id=job_id).one()
             assert job.status == 'success'
             assert job.imported == 2
-            assert Customer.query.filter_by(
+            second_customer = Customer.query.filter_by(
                 organization_id=organization_id,
                 facebook_id=second_customer_id,
-            ).one().assigned_user_id == sales_id
+            ).one()
+            assert second_customer.assigned_user_id == sales_id
+            assert second_customer.phone_source_page_id == page_id
             assert Customer.query.filter_by(
                 organization_id=organization_id,
                 facebook_id=first_customer_id,

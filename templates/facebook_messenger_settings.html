@@ -58,8 +58,8 @@
     <h2 class="h5 mb-2">Tự động phân công khách theo Page</h2>
     <p class="text-secondary">
       Việc phân công tự động được lưu theo ID Page, không dựa vào tên gần giống.
-      Khi chọn Sales, khách Facebook hiện có có tên Page khớp chính xác cũng được
-      chuyển cho Sales đó.
+      Nếu khách gửi số điện thoại ở nhiều Page, khách được gán theo Page nhận
+      số điện thoại mới nhất. Lịch sử chỉ được đổi khi nhận diện được nguồn Page.
     </p>
     {% if facebook_pages %}
       <div class="d-grid gap-3">
@@ -74,7 +74,7 @@
               <div class="fw-semibold">{{ page.page_name }}</div>
               <div class="small text-secondary">
                 Page ID: <code>{{ page.page_id }}</code>
-                · {{ page_customer_counts.get(page.page_name, 0) }} khách Facebook hiện có
+                · {{ page_customer_counts.get(page.page_id, 0) }} khách Facebook hiện có
               </div>
             </div>
             <div class="col-lg-5">
