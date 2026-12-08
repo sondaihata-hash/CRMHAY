@@ -1,8 +1,8 @@
 import uuid
 
 from app import (
-    Customer, Notification, User, add_customer_notification, app, db,
-    default_organization_id, number_to_vietnamese_words,
+    AuditLog, Customer, Notification, User, add_customer_notification, app,
+    db, default_organization_id, number_to_vietnamese_words,
 )
 from auth_helpers import csrf_token, login_admin
 from werkzeug.security import generate_password_hash
@@ -213,6 +213,12 @@ def test_sales_only_receives_notifications_for_assigned_customers():
     finally:
         with app.app_context():
             db.session.delete(db.session.get(Customer, customer_id))
+            test_user_ids = db.session.query(User.id).filter(
+                User.username.in_([assigned_username, other_username]),
+            )
+            AuditLog.query.filter(
+                AuditLog.actor_user_id.in_(test_user_ids),
+            ).delete(synchronize_session=False)
             User.query.filter(User.username.in_([assigned_username, other_username])).delete(
                 synchronize_session=False,
             )
