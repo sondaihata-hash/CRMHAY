@@ -10,11 +10,14 @@ from app import app, build_customer_from_message, extract_phone_numbers, extract
 from auth_helpers import login_admin
 
 
-def test_database_uses_persistent_project_path():
+def test_tests_use_an_isolated_temporary_database():
+    import app as app_module
+
     db_uri = app.config['SQLALCHEMY_DATABASE_URI']
-    sqlite_path = db_uri.replace('sqlite:///', '', 1)
-    assert os.path.isabs(sqlite_path)
-    assert 'instance' in sqlite_path.lower()
+    test_database_path = os.environ['CRM_TEST_DATABASE_PATH']
+
+    assert db_uri == f'sqlite:///{Path(test_database_path).as_posix()}'
+    assert os.path.abspath(test_database_path) != os.path.abspath(app_module.DB_PATH)
 
 
 def test_customer_column_migration_uses_postgres_timestamp(monkeypatch):
