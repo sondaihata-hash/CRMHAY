@@ -1279,6 +1279,73 @@ def assign_customer(c_id):
     return redirect(url_for('customer_detail', c_id=customer.id))
 
 
+@app.route('/customers/assign-bulk', methods=['POST'])
+@admin_required
+def assign_customers_bulk():
+    raw_customer_ids = request.form.getlist('customer_ids')
+    if not raw_customer_ids or len(raw_customer_ids) > 500:
+        flash('Vui lòng chọn từ 1 đến 500 khách hàng để phân công.', 'warning')
+        return redirect(url_for('customers'))
+    if any(
+        not value.isascii() or not value.isdecimal() or len(value) > 10
+        for value in raw_customer_ids
+    ):
+        flash('Danh sách khách hàng không hợp lệ.', 'danger')
+        return redirect(url_for('customers'))
+
+    customer_ids = [int(value) for value in raw_customer_ids]
+    if any(customer_id < 1 or customer_id > 2_147_483_647 for customer_id in customer_ids):
+        flash('Danh sách khách hàng không hợp lệ.', 'danger')
+        return redirect(url_for('customers'))
+    if len(set(customer_ids)) != len(customer_ids):
+        flash('Danh sách khách hàng bị trùng. Vui lòng chọn lại.', 'danger')
+        return redirect(url_for('customers'))
+
+    raw_user_id = request.form.get('assigned_user_id', '')
+    user = None
+    if raw_user_id:
+        if (
+            not raw_user_id.isascii()
+            or not raw_user_id.isdecimal()
+            or len(raw_user_id) > 10
+            or int(raw_user_id) > 2_147_483_647
+        ):
+            flash('Sales được chọn không hợp lệ.', 'danger')
+            return redirect(url_for('customers'))
+        user = visible_user_query().filter(
+            User.id == int(raw_user_id),
+            User.role == 'sales',
+            User.is_active.is_(True),
+        ).first()
+        if not user:
+            flash('Sales được chọn không hợp lệ hoặc đã bị khóa.', 'danger')
+            return redirect(url_for('customers'))
+
+    customers_to_assign = visible_customer_query().filter(
+        Customer.id.in_(customer_ids),
+    ).all()
+    if len(customers_to_assign) != len(customer_ids):
+        flash('Một số khách hàng không tồn tại hoặc ngoài phạm vi tổ chức.', 'danger')
+        return redirect(url_for('customers'))
+
+    for customer in customers_to_assign:
+        customer.assigned_user_id = user.id if user else None
+        customer.auto_assigned_page_id = None
+    record_audit('customer.bulk_assign', 'Customer', details={
+        'customer_ids': customer_ids,
+        'assigned_user_id': user.id if user else None,
+    })
+    db.session.commit()
+    action = f'cho {user.username}' if user else 'bỏ phân công'
+    flash(f'Đã {action} {len(customers_to_assign)} khách hàng.', 'success')
+    return redirect(url_for(
+        'customers',
+        q=request.form.get('q', ''),
+        sort=request.form.get('sort', 'newest'),
+        page=max(request.form.get('page', 1, type=int), 1),
+    ))
+
+
 def ensure_sales_group_columns():
     columns = {column['name'] for column in inspect(db.engine).get_columns('sales_group')}
     if 'zalo_url' not in columns:
@@ -3926,10 +3993,19 @@ def customers():
     ).order_by(
         func.count(Customer.id).desc(), Customer.source.asc(), Customer.page_name.asc(),
     ).all()
+    is_admin = current_user().role == 'admin'
+    sales_users = (
+        visible_user_query().filter(
+            User.role == 'sales',
+            User.is_active.is_(True),
+        ).order_by(User.username).all()
+        if is_admin else []
+    )
     return render_template(
         'customers.html', customers=pagination.items, pagination=pagination,
         customer_count=pagination.total, facebook_customer_count=facebook_customer_count,
         customer_stats=customer_stats, q=q, sync_job_id=sync_job_id, sort=sort,
+        is_admin=is_admin, sales_users=sales_users,
         sales_groups=SalesGroup.query.filter_by(
             organization_id=active_organization_id(),
         ).order_by(SalesGroup.name).all(),

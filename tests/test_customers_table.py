@@ -2,8 +2,8 @@ from datetime import datetime
 from html.parser import HTMLParser
 import uuid
 
-from app import Customer, Order, User, app, db, default_organization_id
-from auth_helpers import login_admin
+from app import Customer, Order, Organization, User, app, db, default_organization_id
+from auth_helpers import csrf_token, login_admin
 
 
 class TableRowParser(HTMLParser):
@@ -66,22 +66,124 @@ def test_customer_table_cells_follow_their_column_headers():
         parser.feed(page)
         row = next(
             row for row in parser.rows
-            if len(row) == 10 and phone in row[4]
+            if len(row) == 11 and phone in row[5]
         )
 
-        assert page.count('<col style="width:') == 10
-        assert 'min-width: 1600px' in page
-        assert page_name in row[3]
-        assert phone in row[4]
-        assert '987654' in row[5]
-        assert '02/01/2026' in row[6]
-        assert 'Facebook' in row[7]
-        assert '74' in row[8]
+        assert page.count('<col style="width:') == 11
+        assert 'min-width: 1646px' in page
+        assert page_name in row[4]
+        assert phone in row[5]
+        assert '987654' in row[6]
+        assert '02/01/2026' in row[7]
+        assert 'Facebook' in row[8]
+        assert '74' in row[9]
     finally:
         with app.app_context():
             customer = db.session.get(Customer, customer_id)
             if customer:
                 db.session.delete(customer)
+            db.session.commit()
+
+
+def test_bulk_customer_assignment_updates_selected_customers_only():
+    suffix = uuid.uuid4().hex
+    client = login_admin(app.test_client())
+
+    with app.app_context():
+        admin = User.query.filter_by(username='test_admin').one()
+        sales = User(
+            username=f'bulk_sales_{suffix}',
+            password_hash='unused',
+            role='sales',
+            organization_id=admin.organization_id,
+        )
+        selected = [
+            Customer(name=f'Bulk selected {suffix} {index}', organization_id=admin.organization_id)
+            for index in range(2)
+        ]
+        untouched = Customer(name=f'Bulk untouched {suffix}', organization_id=admin.organization_id)
+        db.session.add_all([sales, *selected, untouched])
+        db.session.flush()
+        selected_ids = [customer.id for customer in selected]
+        untouched_id = untouched.id
+        sales_id = sales.id
+        db.session.commit()
+
+    try:
+        response = client.post(
+            '/customers/assign-bulk',
+            data={
+                'customer_ids': [str(customer_id) for customer_id in selected_ids],
+                'assigned_user_id': str(sales_id),
+                '_csrf_token': csrf_token(client, '/customers'),
+            },
+        )
+        assert response.status_code == 302
+        with app.app_context():
+            assert all(
+                db.session.get(Customer, customer_id).assigned_user_id == sales_id
+                for customer_id in selected_ids
+            )
+            assert db.session.get(Customer, untouched_id).assigned_user_id is None
+    finally:
+        with app.app_context():
+            for customer_id in selected_ids + [untouched_id]:
+                customer = db.session.get(Customer, customer_id)
+                if customer:
+                    db.session.delete(customer)
+            sales = db.session.get(User, sales_id)
+            if sales:
+                db.session.delete(sales)
+            db.session.commit()
+
+
+def test_bulk_customer_assignment_rejects_out_of_scope_customer_ids():
+    suffix = uuid.uuid4().hex
+    client = login_admin(app.test_client())
+
+    with app.app_context():
+        admin = User.query.filter_by(username='test_admin').one()
+        foreign_org = Organization(
+            name=f'Bulk foreign org {suffix}',
+            slug=f'bulk-foreign-{suffix}',
+        )
+        db.session.add(foreign_org)
+        db.session.flush()
+        own_customer = Customer(
+            name=f'Bulk own {suffix}',
+            organization_id=admin.organization_id,
+        )
+        foreign_customer = Customer(
+            name=f'Bulk foreign {suffix}',
+            organization_id=foreign_org.id,
+        )
+        db.session.add_all([own_customer, foreign_customer])
+        db.session.commit()
+        own_customer_id = own_customer.id
+        foreign_customer_id = foreign_customer.id
+        foreign_org_id = foreign_org.id
+
+    try:
+        response = client.post(
+            '/customers/assign-bulk',
+            data={
+                'customer_ids': [str(own_customer_id), str(foreign_customer_id)],
+                'assigned_user_id': '',
+                '_csrf_token': csrf_token(client, '/customers'),
+            },
+        )
+        assert response.status_code == 302
+        with app.app_context():
+            assert db.session.get(Customer, own_customer_id).assigned_user_id is None
+    finally:
+        with app.app_context():
+            for customer_id in (own_customer_id, foreign_customer_id):
+                customer = db.session.get(Customer, customer_id)
+                if customer:
+                    db.session.delete(customer)
+            foreign_org = db.session.get(Organization, foreign_org_id)
+            if foreign_org:
+                db.session.delete(foreign_org)
             db.session.commit()
 
 

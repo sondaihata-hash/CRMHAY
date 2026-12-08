@@ -65,6 +65,13 @@ def test_sales_cannot_access_admin_area_or_assign_customer():
             f'/customers/{customer_id}/assign',
             data={'assigned_user_id': sales_id, '_csrf_token': csrf_token(client, '/customers')},
         ).status_code == 403
+        assert client.post(
+            '/customers/assign-bulk',
+            data={
+                'customer_ids': [str(customer_id)],
+                '_csrf_token': csrf_token(client, '/customers'),
+            },
+        ).status_code == 403
     finally:
         with app.app_context():
             db.session.delete(db.session.get(Customer, customer_id))
