@@ -1119,8 +1119,8 @@ def test_facebook_sync_recovery_replaces_stale_progress_message():
 def test_facebook_sync_persists_each_customer_before_fetching_next_page():
     import unittest.mock as mock
     from app import (
-        Customer, FacebookPageSyncState, FacebookSyncCursor, SyncJob,
-        _run_facebook_sync, db, default_organization_id,
+        Customer, FacebookInboxPage, FacebookPageSyncState, FacebookSyncCursor,
+        SyncJob, User, _run_facebook_sync, db, default_organization_id,
     )
 
     suffix = uuid.uuid4().hex
@@ -1132,13 +1132,28 @@ def test_facebook_sync_persists_each_customer_before_fetching_next_page():
     job_id = str(uuid.uuid4())
     with app.app_context():
         organization_id = default_organization_id()
+        sales = User(
+            organization_id=organization_id,
+            username=f'stream_sales_{suffix}',
+            password_hash='test-hash',
+            role='sales',
+        )
+        db.session.add(sales)
+        db.session.flush()
         db.session.add(SyncJob(
             id=job_id,
             organization_id=organization_id,
             status='queued',
             message='Queued for streaming test',
         ))
+        db.session.add(FacebookInboxPage(
+            organization_id=organization_id,
+            page_id=page_id,
+            page_name='Streaming Page',
+            assigned_user_id=sales.id,
+        ))
         db.session.commit()
+        sales_id = sales.id
 
     def conversation(conversation_id, customer_id, phone):
         return {
@@ -1206,7 +1221,11 @@ def test_facebook_sync_persists_each_customer_before_fetching_next_page():
             assert Customer.query.filter_by(
                 organization_id=organization_id,
                 facebook_id=second_customer_id,
-            ).one()
+            ).one().assigned_user_id == sales_id
+            assert Customer.query.filter_by(
+                organization_id=organization_id,
+                facebook_id=first_customer_id,
+            ).one().assigned_user_id == sales_id
             state = FacebookPageSyncState.query.filter_by(
                 organization_id=organization_id,
                 page_id=page_id,
@@ -1226,7 +1245,15 @@ def test_facebook_sync_persists_each_customer_before_fetching_next_page():
                 organization_id=organization_id,
                 page_id=page_id,
             ).delete(synchronize_session=False)
+            FacebookInboxPage.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+            ).delete(synchronize_session=False)
             SyncJob.query.filter_by(id=job_id).delete()
+            User.query.filter_by(
+                organization_id=organization_id,
+                username=f'stream_sales_{suffix}',
+            ).delete(synchronize_session=False)
             db.session.commit()
 
 

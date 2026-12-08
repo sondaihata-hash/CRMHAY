@@ -3,6 +3,8 @@ import hmac
 import json
 import uuid
 
+from sqlalchemy import create_engine, inspect, text
+
 from app import (
     Customer,
     AuditLog,
@@ -15,6 +17,8 @@ from app import (
     app,
     db,
     default_organization_id,
+    get_facebook_page_sales_assignments,
+    import_facebook_messages,
     sync_facebook_inbox,
 )
 from auth_helpers import csrf_token, login_admin
@@ -293,6 +297,13 @@ def test_facebook_webhook_verifies_signature_and_deduplicates_messages(monkeypat
     suffix = uuid.uuid4().hex
     app_secret = f'app-secret-{suffix}'
     verify_token = f'verify-token-{suffix}'
+    with app.app_context():
+        page = FacebookInboxPage.query.filter_by(
+            organization_id=fixture['organization_id'],
+            page_id=fixture['page_id'],
+        ).one()
+        page.assigned_user_id = fixture['sales_id']
+        db.session.commit()
     monkeypatch.setenv('FACEBOOK_APP_SECRET', app_secret)
     monkeypatch.setenv('FACEBOOK_WEBHOOK_VERIFY_TOKEN', verify_token)
 
@@ -351,9 +362,11 @@ def test_facebook_webhook_verifies_signature_and_deduplicates_messages(monkeypat
             conversation = db.session.get(
                 FacebookInboxConversation, fixture['conversation_id'],
             )
+            customer = db.session.get(Customer, fixture['customer_id'])
             assert message_count == 1
             assert conversation.is_unread is True
             assert conversation.last_message_text == 'Khách vừa gửi tin'
+            assert customer.assigned_user_id == fixture['sales_id']
     finally:
         with app.app_context():
             FacebookInboxMessage.query.filter(
@@ -368,6 +381,138 @@ def test_facebook_webhook_verifies_signature_and_deduplicates_messages(monkeypat
                 conversation.last_message_text = 'Xin chào'
             db.session.commit()
         cleanup_inbox_fixture(fixture)
+
+
+def test_page_sales_assignment_updates_matching_customers_and_future_imports():
+    fixture = create_inbox_fixture()
+    suffix = uuid.uuid4().hex
+    target_page_name = f'Target Page {suffix}'
+    similar_page_id = f'SIMILAR_PAGE_{suffix}'
+    imported_target_id = f'ASSIGN_TARGET_{suffix}'
+    imported_similar_id = f'ASSIGN_SIMILAR_{suffix}'
+    client = login_admin(app.test_client())
+    similar_customer_id = None
+    target_page_record_id = None
+    try:
+        with app.app_context():
+            page = FacebookInboxPage.query.filter_by(
+                organization_id=fixture['organization_id'],
+                page_id=fixture['page_id'],
+            ).one()
+            page.page_name = target_page_name
+            customer = db.session.get(Customer, fixture['customer_id'])
+            customer.page_name = target_page_name
+            similar_page = FacebookInboxPage(
+                organization_id=fixture['organization_id'],
+                page_id=similar_page_id,
+                page_name=f'{target_page_name} Similar',
+            )
+            similar_customer = Customer(
+                organization_id=fixture['organization_id'],
+                name=f'Similar Page Customer {suffix}',
+                facebook_id=imported_similar_id,
+                page_name=similar_page.page_name,
+                source='facebook',
+            )
+            db.session.add_all([similar_page, similar_customer])
+            db.session.commit()
+            similar_customer_id = similar_customer.id
+            target_page_record_id = page.id
+
+        response = client.post(
+            f'/messages/settings/pages/{fixture["page_id"]}/assignment',
+            data={
+                '_csrf_token': csrf_token(client, '/messages/settings'),
+                'assigned_user_id': str(fixture['sales_id']),
+            },
+        )
+        assert response.status_code == 302
+
+        with app.app_context():
+            target_customer = db.session.get(Customer, fixture['customer_id'])
+            similar_customer = db.session.get(Customer, similar_customer_id)
+            page = db.session.get(FacebookInboxPage, target_page_record_id)
+            assert page.assigned_user_id == fixture['sales_id']
+            assert target_customer.assigned_user_id == fixture['sales_id']
+            assert similar_customer.assigned_user_id is None
+
+            imported, updated = import_facebook_messages([
+                {
+                    'name': f'New Target Lead {suffix}',
+                    'facebook_id': imported_target_id,
+                    'conversation_id': f'TARGET_CONV_{suffix}',
+                    'page_id': fixture['page_id'],
+                    'page_name': target_page_name,
+                    'message': 'Xin chào',
+                },
+                {
+                    'name': f'New Similar Lead {suffix}',
+                    'facebook_id': imported_similar_id,
+                    'conversation_id': f'SIMILAR_CONV_{suffix}',
+                    'page_id': similar_page_id,
+                    'page_name': f'{target_page_name} Similar',
+                    'message': 'Xin chào',
+                },
+            ], page_sales_assignments=get_facebook_page_sales_assignments(
+                fixture['organization_id'],
+            ))
+            assert (imported, updated) == (1, 1)
+            target_import = Customer.query.filter_by(
+                organization_id=fixture['organization_id'],
+                facebook_id=imported_target_id,
+            ).one()
+            similar_import = Customer.query.filter_by(
+                organization_id=fixture['organization_id'],
+                facebook_id=imported_similar_id,
+            ).one()
+            assert target_import.assigned_user_id == fixture['sales_id']
+            assert similar_import.assigned_user_id is None
+    finally:
+        with app.app_context():
+            db.session.query(AuditLog).filter_by(
+                resource_type='FacebookInboxPage',
+                resource_id=str(target_page_record_id),
+            ).delete(synchronize_session=False)
+            Customer.query.filter(
+                Customer.organization_id == fixture['organization_id'],
+                Customer.facebook_id.in_([
+                    imported_target_id, imported_similar_id,
+                ]),
+            ).delete(synchronize_session=False)
+            if similar_customer_id:
+                db.session.query(Customer).filter_by(
+                    id=similar_customer_id,
+                ).delete(synchronize_session=False)
+            db.session.query(FacebookInboxPage).filter_by(
+                organization_id=fixture['organization_id'],
+                page_id=similar_page_id,
+            ).delete(synchronize_session=False)
+            db.session.commit()
+        cleanup_inbox_fixture(fixture)
+
+
+def test_facebook_inbox_page_assignment_migration_adds_legacy_column():
+    from app import ensure_facebook_inbox_page_assignment_columns
+
+    engine = create_engine('sqlite:///:memory:')
+    try:
+        with engine.begin() as connection:
+            connection.execute(text('CREATE TABLE "user" (id INTEGER PRIMARY KEY)'))
+            connection.execute(text(
+                'CREATE TABLE facebook_inbox_page ('
+                'id INTEGER PRIMARY KEY, organization_id INTEGER NOT NULL, '
+                'page_id VARCHAR(100) NOT NULL, page_name VARCHAR(200) NOT NULL)'
+            ))
+
+        ensure_facebook_inbox_page_assignment_columns(engine)
+
+        columns = {
+            column['name']
+            for column in inspect(engine).get_columns('facebook_inbox_page')
+        }
+        assert 'assigned_user_id' in columns
+    finally:
+        engine.dispose()
 
 
 def test_facebook_send_uses_server_token_and_persists_only_after_success(monkeypatch):

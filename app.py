@@ -210,7 +210,7 @@ class Customer(db.Model):
     message_count = db.Column(db.Integer, default=0)
     tags = db.Column(db.String(500), nullable=True)
     points = db.Column(db.Integer, nullable=False, default=0)
-    assigned_user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True, index=True)
+    assigned_user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     notifications = db.relationship(
         'Notification', back_populates='customer', cascade='all, delete-orphan',
@@ -298,6 +298,7 @@ class FacebookInboxPage(db.Model):
     organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=False, index=True)
     page_id = db.Column(db.String(100), nullable=False, index=True)
     page_name = db.Column(db.String(200), nullable=False)
+    assigned_user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True, index=True)
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
@@ -957,6 +958,24 @@ def ensure_facebook_page_sync_state_columns(engine=None):
             connection.execute(text(
                 'ALTER TABLE facebook_page_sync_state '
                 'ADD COLUMN latest_conversation_id VARCHAR(200)'
+            ))
+
+
+def ensure_facebook_inbox_page_assignment_columns(engine=None):
+    engine = engine or db.engine
+    inspector = inspect(engine)
+    if 'facebook_inbox_page' not in inspector.get_table_names():
+        return
+
+    columns = {
+        column['name']
+        for column in inspector.get_columns('facebook_inbox_page')
+    }
+    if 'assigned_user_id' not in columns:
+        with engine.begin() as connection:
+            connection.execute(text(
+                'ALTER TABLE facebook_inbox_page '
+                'ADD COLUMN assigned_user_id INTEGER REFERENCES "user"(id)'
             ))
 
 
@@ -1658,13 +1677,31 @@ def should_fetch_facebook_profiles():
     }
 
 
-def import_facebook_messages(messages, commit=True):
+def get_facebook_page_sales_assignments(organization_id):
+    assignments = db.session.query(
+        FacebookInboxPage.page_id, User.id,
+    ).join(
+        User, FacebookInboxPage.assigned_user_id == User.id,
+    ).filter(
+        FacebookInboxPage.organization_id == organization_id,
+        User.organization_id == organization_id,
+        User.role == 'sales',
+        User.is_active.is_(True),
+    ).all()
+    return {str(page_id): user_id for page_id, user_id in assignments}
+
+
+def import_facebook_messages(messages, commit=True, page_sales_assignments=None):
     imported = 0
     updated = 0
+    page_sales_assignments = page_sales_assignments or {}
     for item in messages:
         payload = build_customer_from_message(item)
         if not payload['name']:
             continue
+        page_assigned_user_id = page_sales_assignments.get(
+            str(item.get('page_id') or ''),
+        )
 
         customer = None
         # Dedup priority: conversation_id > facebook_id > name (no facebook_id only)
@@ -1708,6 +1745,7 @@ def import_facebook_messages(messages, commit=True):
                 source='facebook',
                 message_count=payload['message_count'],
                 tags=payload['tags'],
+                assigned_user_id=page_assigned_user_id,
             )
             db.session.add(customer)
             db.session.flush()
@@ -1742,6 +1780,8 @@ def import_facebook_messages(messages, commit=True):
                 (customer.message_count or 0) + payload['message_count']
             )
             customer.tags = payload['tags'] or customer.tags
+            if page_assigned_user_id is not None:
+                customer.assigned_user_id = page_assigned_user_id
             notify_customer_profile_update(customer, previous_profile)
             updated += 1
     if commit:
@@ -2106,6 +2146,7 @@ def facebook_inbox_attachment_list(message):
 
 def upsert_facebook_inbox_conversation(
     organization_id, page, raw_conversation, mark_unread=False,
+    page_assigned_user_id=None,
 ):
     page_id = str(page.get('id') or '')
     page_name = page.get('name') or 'Facebook Page'
@@ -2164,6 +2205,7 @@ def upsert_facebook_inbox_conversation(
             conversation_id=conversation_id,
             page_name=page_name,
             source='facebook',
+            assigned_user_id=page_assigned_user_id,
         )
         db.session.add(customer)
         db.session.flush()
@@ -2184,6 +2226,8 @@ def upsert_facebook_inbox_conversation(
         customer.conversation_id = conversation_id
         customer.page_name = page_name
         customer.source = 'facebook'
+        if page_assigned_user_id is not None:
+            customer.assigned_user_id = page_assigned_user_id
         if not customer_created:
             notify_customer_profile_update(customer, previous_profile)
 
@@ -2278,6 +2322,7 @@ def sync_facebook_inbox(organization_id, requested_page_id=None):
             raise ValueError('Page không nằm trong danh sách Page được kết nối.')
 
     imported = 0
+    page_sales_assignments = get_facebook_page_sales_assignments(organization_id)
     for page in pages:
         page_id = str(page.get('id') or '')
         if not page_id:
@@ -2315,6 +2360,7 @@ def sync_facebook_inbox(organization_id, requested_page_id=None):
             for raw_conversation in payload.get('data') or []:
                 if upsert_facebook_inbox_conversation(
                     organization_id, page, raw_conversation,
+                    page_assigned_user_id=page_sales_assignments.get(page_id),
                 ):
                     imported += 1
                     if imported >= 500:
@@ -2691,6 +2737,7 @@ def fetch_managed_facebook_messages(
                         'last_name': last_name,
                         'facebook_id': customer_id,
                         'conversation_id': conversation_id,
+                        'page_id': str(page_id),
                         'profile_pic': profile_pic,
                         'gender': gender,
                         'locale': locale,
@@ -2788,6 +2835,7 @@ def init_db():
     with app.app_context():
         db.create_all()
         ensure_facebook_page_sync_state_columns()
+        ensure_facebook_inbox_page_assignment_columns()
         ensure_organization_columns()
         ensure_user_columns()
         ensure_customer_columns()
@@ -6008,8 +6056,25 @@ def save_order_company_settings():
 @admin_required
 def facebook_messenger_settings():
     organization_id = active_organization_id()
+    facebook_pages = FacebookInboxPage.query.filter_by(
+        organization_id=organization_id,
+    ).order_by(FacebookInboxPage.page_name, FacebookInboxPage.page_id).all()
+    sales_users = User.query.filter_by(
+        organization_id=organization_id,
+        role='sales',
+        is_active=True,
+    ).order_by(User.username).all()
+    customer_counts = dict(db.session.query(
+        Customer.page_name, func.count(Customer.id),
+    ).filter(
+        Customer.organization_id == organization_id,
+        Customer.source == 'facebook',
+    ).group_by(Customer.page_name).all())
     return render_template(
         'facebook_messenger_settings.html',
+        facebook_pages=facebook_pages,
+        sales_users=sales_users,
+        page_customer_counts=customer_counts,
         facebook_app_secret_configured=bool(
             get_organization_setting_value('FACEBOOK_APP_SECRET', organization_id)
         ),
@@ -6022,6 +6087,88 @@ def facebook_messenger_settings():
         ),
         csrf_value=csrf_token(),
     )
+
+
+@app.route(
+    '/messages/settings/pages/<string:page_id>/assignment', methods=['POST'],
+)
+@admin_required
+def save_facebook_page_assignment(page_id):
+    organization_id = active_organization_id()
+    page = FacebookInboxPage.query.filter_by(
+        organization_id=organization_id,
+        page_id=page_id,
+    ).first_or_404()
+    raw_user_id = (request.form.get('assigned_user_id') or '').strip()
+    sales_user = None
+    if raw_user_id:
+        try:
+            user_id = int(raw_user_id)
+        except ValueError:
+            flash('Chọn một tài khoản Sales hợp lệ.', 'danger')
+            return redirect(url_for('facebook_messenger_settings'))
+        sales_user = User.query.filter_by(
+            id=user_id,
+            organization_id=organization_id,
+            role='sales',
+            is_active=True,
+        ).first()
+        if not sales_user:
+            flash('Tài khoản Sales không hợp lệ hoặc đã bị vô hiệu hóa.', 'danger')
+            return redirect(url_for('facebook_messenger_settings'))
+
+    page.assigned_user_id = sales_user.id if sales_user else None
+    page.updated_at = datetime.utcnow()
+    affected_customers = 0
+    has_ambiguous_page_name = False
+    if sales_user:
+        same_name_pages = FacebookInboxPage.query.filter_by(
+            organization_id=organization_id,
+            page_name=page.page_name,
+        ).count()
+        has_ambiguous_page_name = same_name_pages > 1
+        if not has_ambiguous_page_name:
+            affected_customers = Customer.query.filter_by(
+                organization_id=organization_id,
+                source='facebook',
+                page_name=page.page_name,
+            ).update(
+                {Customer.assigned_user_id: sales_user.id},
+                synchronize_session=False,
+            )
+    record_audit(
+        'facebook.page_sales_assignment',
+        'FacebookInboxPage',
+        page.id,
+        details={
+            'page_id': page.page_id,
+            'page_name': page.page_name,
+            'assigned_user_id': sales_user.id if sales_user else None,
+            'affected_customers': affected_customers,
+            'existing_customer_assignment_skipped_for_duplicate_page_name':
+                has_ambiguous_page_name,
+        },
+        organization_id=organization_id,
+    )
+    db.session.commit()
+    if not sales_user:
+        flash(
+            'Đã tắt tự động phân công cho Page; phân công khách hiện có được giữ nguyên.',
+            'success',
+        )
+    elif has_ambiguous_page_name:
+        flash(
+            'Đã lưu Sales cho khách mới theo ID Page. Không đổi khách hiện có '
+            'vì có nhiều Page trùng tên.',
+            'warning',
+        )
+    else:
+        flash(
+            f'Đã gán {affected_customers} khách hiện có và khách mới của Page '
+            f'cho Sales {sales_user.username}.',
+            'success',
+        )
+    return redirect(url_for('facebook_messenger_settings'))
 
 
 @app.route('/messages/settings/webhook', methods=['POST'])
@@ -6343,7 +6490,9 @@ def get_visible_facebook_inbox_conversation(conversation_id):
     return conversation
 
 
-def process_facebook_webhook_message(organization_id, page, event):
+def process_facebook_webhook_message(
+    organization_id, page, event, page_assigned_user_id=None,
+):
     page_id = str(page.get('id') or '')
     sender_id = str((event.get('sender') or {}).get('id') or '')
     recipient_id = str((event.get('recipient') or {}).get('id') or '')
@@ -6408,6 +6557,7 @@ def process_facebook_webhook_message(organization_id, page, event):
             'messages': {'data': [raw_message]},
         },
         mark_unread=not is_page_sender,
+        page_assigned_user_id=page_assigned_user_id,
     )
 
 
@@ -6778,6 +6928,7 @@ def facebook_webhook():
         for record in page_records
         if record.organization_id in valid_organizations
     }
+    page_sales_assignments = {}
     for entry in payload['entry']:
         if not isinstance(entry, dict):
             continue
@@ -6790,6 +6941,10 @@ def facebook_webhook():
         if not mapped_pages:
             continue
         for organization_id, page_record in mapped_pages:
+            if organization_id not in page_sales_assignments:
+                page_sales_assignments[organization_id] = (
+                    get_facebook_page_sales_assignments(organization_id)
+                )
             for event in entry.get('messaging') or []:
                 if not isinstance(event, dict):
                     continue
@@ -6805,7 +6960,14 @@ def facebook_webhook():
                             conversation.is_unread = False
                             conversation.updated_at = datetime.utcnow()
                     continue
-                process_facebook_webhook_message(organization_id, page_record, event)
+                process_facebook_webhook_message(
+                    organization_id,
+                    page_record,
+                    event,
+                    page_assigned_user_id=page_sales_assignments[
+                        organization_id
+                    ].get(page_id),
+                )
     db.session.commit()
     return 'EVENT_RECEIVED', 200
 
@@ -6820,6 +6982,9 @@ def _run_facebook_sync(job_id=None):
         with app.app_context():
             job = SyncJob.query.filter_by(id=job_id).first() if job_id else None
             organization_id = job.organization_id if job else active_organization_id()
+            page_sales_assignments = get_facebook_page_sales_assignments(
+                organization_id,
+            )
             if job:
                 g.organization_id = job.organization_id
             if job:
@@ -6860,6 +7025,7 @@ def _run_facebook_sync(job_id=None):
                     new_imported, new_updated = import_facebook_messages(
                         [customer_record],
                         commit=False,
+                        page_sales_assignments=page_sales_assignments,
                     )
                     imported += new_imported
                     updated += new_updated
