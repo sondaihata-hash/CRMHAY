@@ -141,6 +141,240 @@
     {% endif %}
   </div>
 
+  <style>
+    .customer-messenger-messages {
+      max-height: 480px;
+      min-height: 180px;
+      overflow-y: auto;
+      padding: 1rem;
+      border-radius: .65rem;
+      background: #f7f9fc;
+    }
+    .customer-messenger-row { display: flex; margin: .65rem 0; }
+    .customer-messenger-row.outgoing { justify-content: flex-end; }
+    .customer-messenger-bubble {
+      max-width: min(78%, 560px);
+      padding: .65rem .85rem;
+      border: 1px solid #e2e8f0;
+      border-radius: 1rem;
+      background: #fff;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .customer-messenger-row.outgoing .customer-messenger-bubble {
+      border-color: #1877f2;
+      background: #1877f2;
+      color: #fff;
+    }
+    .customer-messenger-attachment { display: block; margin-top: .4rem; }
+    .customer-messenger-attachment img { max-width: 100%; max-height: 220px; border-radius: .6rem; }
+  </style>
+
+  <section id="customerMessenger" class="panel p-4 mt-4" data-customer-id="{{ c.id }}">
+    <div class="d-flex justify-content-between align-items-center gap-3 flex-wrap mb-3">
+      <div>
+        <div class="kpi-label">Facebook Messenger</div>
+        <h2 class="section-title mb-0">Tin nhắn với {{ c.name }}</h2>
+      </div>
+      <select id="customerMessengerConversation" class="form-select form-select-sm" aria-label="Chọn hội thoại Messenger" disabled style="max-width:320px">
+        <option>Đang tải hội thoại…</option>
+      </select>
+    </div>
+    <div id="customerMessengerStatus" class="small text-secondary mb-2" role="status" aria-live="polite">Đang tải tin nhắn…</div>
+    <div id="customerMessengerMessages" class="customer-messenger-messages" role="log" aria-live="polite" aria-relevant="additions text"></div>
+    <form id="customerMessengerSend" class="mt-3">
+      <div class="d-flex gap-2 align-items-start">
+        <textarea id="customerMessengerMessage" class="form-control" maxlength="2000" rows="2" placeholder="Nhập tin nhắn trả lời…" aria-label="Nội dung tin nhắn" disabled></textarea>
+        <button id="customerMessengerSendButton" class="btn btn-primary" type="submit" disabled>Gửi</button>
+      </div>
+      <div class="d-flex justify-content-between align-items-center gap-2 mt-2 flex-wrap">
+        <input id="customerMessengerAttachment" class="form-control form-control-sm" type="file" accept="image/jpeg,image/png,image/gif,image/webp,application/pdf" aria-label="Chọn ảnh hoặc PDF" disabled style="max-width:420px">
+        <span class="small text-secondary">Ảnh/PDF tối đa 7 MB; gửi riêng với tin chữ</span>
+      </div>
+      <div class="small text-secondary mt-2">Chỉ trả lời hội thoại do khách khởi tạo; Meta thường giới hạn cửa sổ phản hồi 24 giờ.</div>
+    </form>
+    {% if current_user().role == 'admin' %}
+      <div class="small text-secondary mt-2">Chưa thấy hội thoại? <a href="{{ url_for('facebook_messenger_settings') }}">Đồng bộ Messenger</a>.</div>
+    {% endif %}
+  </section>
+
+  <script>
+    (() => {
+      const panel = document.getElementById('customerMessenger');
+      if (!panel) return;
+      const customerId = panel.dataset.customerId;
+      const csrf = document.querySelector('meta[name="csrf-token"]').content;
+      const conversationSelect = document.getElementById('customerMessengerConversation');
+      const messagesPanel = document.getElementById('customerMessengerMessages');
+      const status = document.getElementById('customerMessengerStatus');
+      const messageInput = document.getElementById('customerMessengerMessage');
+      const attachmentInput = document.getElementById('customerMessengerAttachment');
+      const sendButton = document.getElementById('customerMessengerSendButton');
+      let selectedId = null;
+      let busy = false;
+
+      async function requestJson(url, options = {}) {
+        const headers = new Headers(options.headers || {});
+        headers.set('X-CSRF-Token', csrf);
+        if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
+          headers.set('Content-Type', 'application/json');
+        }
+        const response = await fetch(url, {...options, headers});
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || `Lỗi máy chủ (${response.status}).`);
+        return result;
+      }
+
+      function addText(parent, tag, className, value) {
+        const element = document.createElement(tag);
+        if (className) element.className = className;
+        element.textContent = value || '';
+        parent.appendChild(element);
+        return element;
+      }
+
+      function formatTime(value) {
+        if (!value) return '';
+        const date = new Date(value);
+        return Number.isNaN(date.getTime())
+          ? ''
+          : date.toLocaleString('vi-VN', {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'});
+      }
+
+      function renderMessages(items) {
+        messagesPanel.replaceChildren();
+        if (!items.length) {
+          addText(messagesPanel, 'div', 'text-secondary text-center py-4', 'Chưa có tin nhắn được đồng bộ trong hội thoại này.');
+          return;
+        }
+        items.forEach((message) => {
+          const row = document.createElement('div');
+          row.className = `customer-messenger-row ${message.direction === 'outgoing' ? 'outgoing' : 'incoming'}`;
+          const bubble = document.createElement('div');
+          bubble.className = 'customer-messenger-bubble';
+          if (message.text) addText(bubble, 'div', '', message.text);
+          (message.attachments || []).forEach((attachment) => {
+            const url = attachment.url;
+            if (url && /^https:\/\//i.test(url)) {
+              const link = document.createElement('a');
+              link.href = url;
+              link.target = '_blank';
+              link.rel = 'noopener noreferrer';
+              link.className = 'customer-messenger-attachment';
+              if (attachment.type === 'image') {
+                const image = document.createElement('img');
+                image.src = url;
+                image.alt = attachment.name || 'Ảnh đính kèm';
+                link.appendChild(image);
+              } else {
+                link.textContent = attachment.name || 'Mở tệp đính kèm';
+              }
+              bubble.appendChild(link);
+            } else {
+              addText(bubble, 'div', 'small customer-messenger-attachment', attachment.name || 'Tệp đính kèm');
+            }
+          });
+          addText(bubble, 'div', 'small opacity-75 mt-1', formatTime(message.created_at));
+          row.appendChild(bubble);
+          messagesPanel.appendChild(row);
+        });
+        messagesPanel.scrollTop = messagesPanel.scrollHeight;
+      }
+
+      async function openConversation(id) {
+        if (!id) return;
+        selectedId = Number(id);
+        conversationSelect.value = String(selectedId);
+        try {
+          status.className = 'small text-secondary mb-2';
+          status.textContent = 'Đang tải lịch sử tin nhắn…';
+          let result = await requestJson(`/api/messenger/conversations/${selectedId}`);
+          if (result.conversation.is_unread) {
+            const updated = await requestJson(`/api/messenger/conversations/${selectedId}`, {
+              method: 'PATCH',
+              body: JSON.stringify({is_unread: false}),
+            });
+            result.conversation = updated.conversation;
+          }
+          renderMessages(result.messages);
+          status.textContent = `${result.conversation.page_name} · ${result.conversation.status === 'closed' ? 'Đã đóng' : 'Đang mở'}`;
+          messageInput.disabled = false;
+          attachmentInput.disabled = false;
+          sendButton.disabled = false;
+        } catch (error) {
+          status.className = 'small text-danger mb-2';
+          status.textContent = error.message || 'Không thể tải lịch sử tin nhắn.';
+        }
+      }
+
+      async function loadConversations() {
+        try {
+          const result = await requestJson(`/api/customers/${customerId}/messenger/conversations`);
+          const previousId = selectedId;
+          conversationSelect.replaceChildren();
+          result.conversations.forEach((conversation) => {
+            const option = document.createElement('option');
+            option.value = String(conversation.id);
+            option.textContent = `${conversation.page_name} · ${formatTime(conversation.last_message_at) || 'Chưa có tin'}`;
+            conversationSelect.appendChild(option);
+          });
+          conversationSelect.disabled = result.conversations.length < 2;
+          if (!result.conversations.length) {
+            selectedId = null;
+            messageInput.disabled = true;
+            attachmentInput.disabled = true;
+            sendButton.disabled = true;
+            messagesPanel.replaceChildren();
+            status.className = 'small text-secondary mb-2';
+            status.textContent = 'Khách hàng chưa có hội thoại Messenger được đồng bộ.';
+            return;
+          }
+          const selected = result.conversations.some((item) => item.id === previousId)
+            ? previousId
+            : result.conversations[0].id;
+          await openConversation(selected);
+        } catch (error) {
+          status.className = 'small text-danger mb-2';
+          status.textContent = error.message || 'Không thể tải hội thoại Messenger.';
+        }
+      }
+
+      conversationSelect.addEventListener('change', () => openConversation(conversationSelect.value));
+      document.getElementById('customerMessengerSend').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (!selectedId || busy) return;
+        const form = new FormData();
+        form.set('message', messageInput.value);
+        const file = attachmentInput.files[0];
+        if (file) form.set('attachment', file);
+        busy = true;
+        sendButton.disabled = true;
+        try {
+          status.className = 'small text-secondary mb-2';
+          status.textContent = 'Đang gửi tin nhắn…';
+          await requestJson(`/api/messenger/conversations/${selectedId}/send`, {
+            method: 'POST',
+            body: form,
+          });
+          messageInput.value = '';
+          attachmentInput.value = '';
+          await openConversation(selectedId);
+        } catch (error) {
+          status.className = 'small text-danger mb-2';
+          status.textContent = error.message || 'Không thể gửi tin nhắn.';
+        } finally {
+          busy = false;
+          sendButton.disabled = !selectedId;
+        }
+      });
+
+      loadConversations();
+      window.setInterval(() => {
+        if (!busy) loadConversations();
+      }, 12000);
+    })();
+  </script>
+
   <div class="panel p-4 mt-4">
     <div class="d-flex justify-content-between align-items-center gap-3 flex-wrap mb-3">
       <div>

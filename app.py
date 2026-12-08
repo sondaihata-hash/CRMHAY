@@ -3176,7 +3176,11 @@ def index():
     if 'reminder' in inspect(db.engine).get_table_names():
         reminder_query = visible_reminder_query().filter(Reminder.status == 'pending')
         reminder_count = reminder_query.count()
-        pending_reminders = reminder_query.order_by(Reminder.due_at.is_(None), Reminder.due_at.asc(), Reminder.created_at.desc()).limit(5).all()
+        pending_reminders = reminder_query.order_by(
+            Reminder.due_at.is_(None),
+            Reminder.due_at.asc(),
+            Reminder.created_at.desc(),
+        ).all()
     return render_template(
         'dashboard.html', customer_count=customer_count, phone_count=phone_count,
         today_customer_count=today_customer_count,
@@ -6389,21 +6393,7 @@ def process_facebook_webhook_message(organization_id, page, event):
 
 @app.route('/messages')
 def facebook_inbox():
-    user = current_user()
-    sales_users = (
-        User.query.filter_by(
-            organization_id=active_organization_id(),
-            role='sales',
-            is_active=True,
-        ).order_by(User.username).all()
-        if user.role == 'admin' else []
-    )
-    return render_template(
-        'facebook_inbox.html',
-        is_admin=user.role == 'admin',
-        sales_users=sales_users,
-        csrf_value=csrf_token(),
-    )
+    return redirect(url_for('customers'))
 
 
 @app.route('/api/messenger/pages')
@@ -6451,6 +6441,27 @@ def facebook_inbox_conversations():
         FacebookInboxConversation.last_message_at.desc().nullslast(),
         FacebookInboxConversation.updated_at.desc(),
     ).limit(300).all()
+    return {
+        'conversations': [
+            facebook_inbox_conversation_json(conversation)
+            for conversation in conversations
+        ],
+    }
+
+
+@app.route('/api/customers/<int:c_id>/messenger/conversations')
+def customer_messenger_conversations(c_id):
+    customer = get_visible_customer(c_id)
+    conversations = FacebookInboxConversation.query.filter_by(
+        organization_id=active_organization_id(),
+        customer_id=customer.id,
+    ).options(
+        selectinload(FacebookInboxConversation.customer),
+    ).order_by(
+        FacebookInboxConversation.is_unread.desc(),
+        FacebookInboxConversation.last_message_at.desc().nullslast(),
+        FacebookInboxConversation.updated_at.desc(),
+    ).all()
     return {
         'conversations': [
             facebook_inbox_conversation_json(conversation)

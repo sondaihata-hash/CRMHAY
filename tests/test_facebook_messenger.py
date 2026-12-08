@@ -101,17 +101,88 @@ def cleanup_inbox_fixture(fixture):
         db.session.commit()
 
 
-def test_facebook_inbox_requires_login_and_renders_three_panel_view():
+def test_generic_message_route_redirects_to_customer_list():
     anonymous = app.test_client().get('/messages')
     assert anonymous.status_code == 302
 
     client = login_admin(app.test_client())
     response = client.get('/messages')
+    assert response.status_code == 302
+    assert response.headers['Location'].endswith('/customers')
 
-    assert response.status_code == 200
-    assert 'Hộp thư' in response.get_data(as_text=True)
-    assert 'Đồng bộ hộp thư' in response.get_data(as_text=True)
-    assert 'Cấu hình Messenger' in response.get_data(as_text=True)
+    customer_page = client.get('/customers')
+    assert customer_page.status_code == 200
+    navigation = customer_page.get_data(as_text=True).split(
+        '<ul class="navbar-nav me-auto mb-2 mb-lg-0">', 1,
+    )[1].split('</ul>', 1)[0]
+    assert 'Tin nhắn' not in navigation
+    assert 'Nhắc việc' not in navigation
+
+
+def test_customer_profile_shows_only_its_messenger_conversations():
+    fixture = create_inbox_fixture()
+    other_fixture = create_inbox_fixture()
+    try:
+        with app.app_context():
+            db.session.add(FacebookInboxMessage(
+                organization_id=fixture['organization_id'],
+                page_id=fixture['page_id'],
+                inbox_conversation_id=fixture['conversation_id'],
+                external_message_id=f'profile-message-{uuid.uuid4().hex}',
+                sender_id=fixture['participant_id'],
+                sender_name='Facebook Customer',
+                direction='incoming',
+                message_text='Tôi cần báo giá',
+            ))
+            db.session.commit()
+
+        client = login_admin(app.test_client())
+        response = client.get(
+            f"/api/customers/{fixture['customer_id']}/messenger/conversations",
+        )
+        assert response.status_code == 200
+        assert [
+            item['id'] for item in response.json['conversations']
+        ] == [fixture['conversation_id']]
+
+        profile = client.get(f"/customers/{fixture['customer_id']}")
+        assert profile.status_code == 200
+        html = profile.get_data(as_text=True)
+        assert 'Facebook Messenger' in html
+        assert 'Tin nhắn với' in html
+        assert 'customerMessengerMessages' in html
+        assert '/api/customers/${customerId}/messenger/conversations' in html
+        assert 'Khách hàng chưa có hội thoại Messenger được đồng bộ.' in html
+
+        thread = client.get(
+            f"/api/messenger/conversations/{fixture['conversation_id']}",
+        )
+        assert thread.status_code == 200
+        assert [item['text'] for item in thread.json['messages']] == [
+            'Tôi cần báo giá',
+        ]
+    finally:
+        cleanup_inbox_fixture(other_fixture)
+        cleanup_inbox_fixture(fixture)
+
+
+def test_sales_cannot_access_admin_messenger_configuration():
+    fixture = create_inbox_fixture()
+    try:
+        client = app.test_client()
+        login = client.post(
+            '/login',
+            data={
+                'username': fixture['sales_username'],
+                'password': 'SalesPass123!',
+            },
+        )
+        assert login.status_code == 302
+
+        assert client.get('/settings').status_code == 403
+        assert client.get('/messages/settings').status_code == 403
+    finally:
+        cleanup_inbox_fixture(fixture)
 
 
 def test_facebook_inbox_sync_imports_conversations_and_messages(monkeypatch):
@@ -184,7 +255,7 @@ def test_sales_only_see_assigned_facebook_conversations_and_admin_can_assign():
     fixture = create_inbox_fixture()
     try:
         admin_client = login_admin(app.test_client())
-        token = csrf_token(admin_client, '/messages')
+        token = csrf_token(admin_client, '/customers')
         assigned = admin_client.patch(
             f"/api/messenger/conversations/{fixture['conversation_id']}",
             json={'assigned_user_id': fixture['sales_id']},
@@ -210,7 +281,7 @@ def test_sales_only_see_assigned_facebook_conversations_and_admin_can_assign():
         forbidden = sales_client.patch(
             f"/api/messenger/conversations/{fixture['conversation_id']}",
             json={'assigned_user_id': None},
-            headers={'X-CSRF-Token': csrf_token(sales_client, '/messages')},
+            headers={'X-CSRF-Token': csrf_token(sales_client, '/customers')},
         )
         assert forbidden.status_code == 403
     finally:
@@ -320,7 +391,7 @@ def test_facebook_send_uses_server_token_and_persists_only_after_success(monkeyp
 
     monkeypatch.setattr('app.post_facebook_json', fake_send)
     client = login_admin(app.test_client())
-    csrf = csrf_token(client, '/messages')
+    csrf = csrf_token(client, '/customers')
     try:
         sent = client.post(
             f"/api/messenger/conversations/{fixture['conversation_id']}/send",
@@ -361,7 +432,7 @@ def test_facebook_send_failure_does_not_create_local_success(monkeypatch):
 
     monkeypatch.setattr('app.post_facebook_json', failed_send)
     client = login_admin(app.test_client())
-    csrf = csrf_token(client, '/messages')
+    csrf = csrf_token(client, '/customers')
     try:
         response = client.post(
             f"/api/messenger/conversations/{fixture['conversation_id']}/send",
@@ -437,7 +508,7 @@ def test_facebook_inbox_sync_requires_csrf():
 def test_facebook_inbox_rejects_non_object_json_payloads():
     fixture = create_inbox_fixture()
     client = login_admin(app.test_client())
-    csrf = csrf_token(client, '/messages')
+    csrf = csrf_token(client, '/customers')
     try:
         sync_response = client.post(
             '/api/messenger/sync',
@@ -464,7 +535,7 @@ def test_opening_thread_does_not_clear_unread_until_explicitly_marked_read():
         conversation.is_unread = True
         db.session.commit()
     client = login_admin(app.test_client())
-    csrf = csrf_token(client, '/messages')
+    csrf = csrf_token(client, '/customers')
     try:
         opened = client.get(
             f"/api/messenger/conversations/{fixture['conversation_id']}",

@@ -3,8 +3,8 @@ import re
 import uuid
 
 from app import (
-    Customer, Order, User, _dashboard_customer_daily_change, app, db,
-    default_organization_id,
+    Customer, Order, Reminder, User, _dashboard_customer_daily_change, app,
+    db, default_organization_id,
 )
 from auth_helpers import login_admin
 
@@ -160,6 +160,63 @@ def test_dashboard_daily_customer_change_handles_zero_and_direction():
         'Không đổi so với hôm qua',
         'text-secondary',
     )
+
+
+def test_dashboard_shows_all_pending_reminders_on_overview():
+    suffix = uuid.uuid4().hex[:12]
+    client = login_admin(app.test_client())
+
+    with app.app_context():
+        admin = User.query.filter_by(username='test_admin').first()
+        organization_id = (
+            admin.organization_id if admin and admin.organization_id
+            else default_organization_id()
+        )
+        customer = Customer(
+            name=f'Dashboard reminder customer {suffix}',
+            organization_id=organization_id,
+            source='dashboard_reminder_test',
+        )
+        db.session.add(customer)
+        db.session.flush()
+        reminders = [
+            Reminder(
+                organization_id=organization_id,
+                customer_id=customer.id,
+                title=f'Dashboard pending reminder {suffix}-{index}',
+                status='pending',
+            )
+            for index in range(7)
+        ]
+        completed_reminder = Reminder(
+            organization_id=organization_id,
+            customer_id=customer.id,
+            title=f'Dashboard completed reminder {suffix}',
+            status='done',
+        )
+        db.session.add_all([*reminders, completed_reminder])
+        db.session.commit()
+        customer_id = customer.id
+        reminder_ids = [reminder.id for reminder in reminders]
+        reminder_ids.append(completed_reminder.id)
+
+    try:
+        response = client.get('/')
+        assert response.status_code == 200
+        page = response.get_data(as_text=True)
+        for index in range(7):
+            assert f'Dashboard pending reminder {suffix}-{index}' in page
+        assert f'Dashboard completed reminder {suffix}' not in page
+    finally:
+        with app.app_context():
+            for reminder_id in reminder_ids:
+                reminder = db.session.get(Reminder, reminder_id)
+                if reminder:
+                    db.session.delete(reminder)
+            customer = db.session.get(Customer, customer_id)
+            if customer:
+                db.session.delete(customer)
+            db.session.commit()
 
 
 def test_dashboard_customer_trend_chart_supports_day_week_and_month():

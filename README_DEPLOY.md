@@ -102,14 +102,15 @@ mốc lần trước, rồi dừng; nếu Facebook không còn trả về mốc 
 thiết lập mốc mới. Mỗi hội thoại được nhập khách hàng và lưu cursor ngay sau khi
 xử lý, không giữ toàn bộ kết quả của cả lượt quét trong bộ nhớ.
 
-### Hộp thư Facebook Messenger
+### Tin nhắn Facebook Messenger trong hồ sơ khách hàng
 
-CRM có trang **Tin nhắn** để đọc hội thoại, trả lời bằng chữ hoặc ảnh/PDF, tìm
-kiếm, phân công Sales, gắn nhãn và quản lý trạng thái hội thoại. Tin nhắn mới
-được nhận qua Meta Webhooks; trình duyệt làm mới dữ liệu hộp thư nội bộ mỗi 12
-giây. Lịch sử đồng bộ ban đầu lấy tối đa 500 hội thoại mỗi lần và tối đa 25 tin
-gần nhất trong mỗi hội thoại. Phân công, nhãn, trạng thái và đã đọc/chưa đọc là
-thông tin quản lý riêng trong CRM.
+CRM hiển thị hội thoại Messenger trong hồ sơ của từng khách hàng; người dùng có
+thể đọc lịch sử, trả lời bằng chữ hoặc ảnh/PDF ngay tại hồ sơ. Tin nhắn mới
+được nhận qua Meta Webhooks và hội thoại đang mở tự làm mới mỗi 12 giây. Lịch
+sử đồng bộ ban đầu lấy tối đa 500 hội thoại mỗi lần và tối đa 25 tin gần nhất
+trong mỗi hội thoại. Phân công, nhãn, trạng thái và đã đọc/chưa đọc là thông
+tin quản lý riêng trong CRM. Admin cấu hình webhook và đồng bộ Page tại
+**Cài đặt → Cấu hình & đồng bộ Messenger**.
 
 1. Đảm bảo máy chủ CRM đã có Page Access Token hoặc System User Token trong
    cấu hình hệ thống (Environment hoặc cài đặt token hiện có), không phải tại
@@ -117,11 +118,11 @@ thông tin quản lý riêng trong CRM.
    `pages_messaging`, `pages_show_list`, `pages_manage_metadata`,
    `pages_read_engagement` và quyền phụ thuộc `business_management`; người dùng
    cấp quyền cũng cần tác vụ Page `MESSAGING` và `MODERATE`.
-2. Vào **Tin nhắn → Cấu hình Messenger**. Nhập Meta App Secret và Verify Token
-   rồi lưu. Bí mật được ẩn trong giao diện; nếu cấu hình cùng tên trong
-   Environment thì Environment được ưu tiên.
-3. Vào **Tin nhắn** và bấm **Đồng bộ hộp thư** để liên kết các Page hiện có và
-   tải lịch sử gần nhất.
+2. Vào **Cài đặt → Cấu hình & đồng bộ Messenger**. Nhập Meta App Secret và
+   Verify Token rồi lưu. Bí mật được ẩn trong giao diện; nếu cấu hình cùng tên
+   trong Environment thì Environment được ưu tiên.
+3. Tại trang cấu hình, bấm **Đồng bộ hội thoại** để liên kết các Page hiện có
+   và tải lịch sử gần nhất.
 4. Trong Meta App Dashboard, cấu hình Webhooks với Callback URL hiển thị trong
    trang Cấu hình Messenger, dùng đúng Verify Token đã lưu, chọn đối tượng Page và đăng ký ít
    nhất các trường `messages`, `messaging_postbacks` và `message_reads`. Bật
