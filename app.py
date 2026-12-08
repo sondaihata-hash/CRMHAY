@@ -5025,9 +5025,76 @@ def parse_order_items(form):
     return items
 
 
+def normalize_order_phone(phone):
+    digits = re.sub(r'\D', '', str(phone or ''))
+    if digits.startswith('0084') and len(digits) in {13, 14}:
+        digits = '0' + digits[4:]
+    elif digits.startswith('84') and len(digits) in {11, 12}:
+        digits = '0' + digits[2:]
+    if not 10 <= len(digits) <= 12:
+        return '', set()
+    variants = {digits}
+    if digits.startswith('0'):
+        variants.add('84' + digits[1:])
+        variants.add('0084' + digits[1:])
+    return digits, variants
+
+
+def find_customer_for_order_phone(phone):
+    _, phone_variants = normalize_order_phone(phone)
+    if not phone_variants:
+        return None
+    matches = Customer.query.filter(
+        Customer.organization_id == active_organization_id(),
+        normalized_customer_phone_expression().in_(phone_variants),
+    ).order_by(Customer.id).all()
+    if len(matches) > 1:
+        raise ValueError(
+            'Có nhiều hồ sơ dùng số điện thoại này; vui lòng nhờ quản trị viên kiểm tra.',
+        )
+    if matches and not visible_customer_query().filter(
+        Customer.id == matches[0].id,
+    ).first():
+        raise ValueError(
+            'Không thể tự động ghép hồ sơ theo số điện thoại này; vui lòng nhờ quản trị viên kiểm tra.',
+        )
+    return matches[0] if matches else None
+
+
+@app.route(
+    '/orders/create',
+    defaults={'customer_id': None},
+    methods=['GET', 'POST'],
+)
 @app.route('/orders/create/<int:customer_id>', methods=['GET', 'POST'])
 def create_order(customer_id):
-    customer = get_visible_customer(customer_id)
+    customer = (
+        get_visible_customer(customer_id)
+        if customer_id is not None else None
+    )
+    direct_customer_values = None
+    if request.method == 'POST' and customer is None:
+        customer_name = (request.form.get('customer_name') or '').strip()
+        raw_phone = (request.form.get('customer_phone') or '').strip()
+        customer_phone = sanitize_customer_phone(raw_phone)
+        customer_email = (request.form.get('customer_email') or '').strip()
+        if not customer_name:
+            flash('Vui lòng nhập tên khách hàng.', 'danger')
+            return redirect(url_for('create_order'))
+        if len(customer_name) > 200 or len(customer_email) > 200 or len(customer_phone) > 50:
+            flash('Tên, số điện thoại hoặc email vượt quá độ dài cho phép.', 'danger')
+            return redirect(url_for('create_order'))
+        if raw_phone and not customer_phone and is_configured_hotline_number(raw_phone):
+            flash('Vui lòng nhập số điện thoại của khách, không dùng hotline công ty.', 'danger')
+            return redirect(url_for('create_order'))
+        if customer_phone and not normalize_order_phone(customer_phone)[0]:
+            flash('Số điện thoại khách hàng không hợp lệ.', 'danger')
+            return redirect(url_for('create_order'))
+        direct_customer_values = {
+            'name': customer_name,
+            'phone': customer_phone,
+            'email': customer_email,
+        }
     if request.method == 'POST':
         try:
             discount_amount = float(request.form.get('discount_amount') or 0)
@@ -5035,10 +5102,10 @@ def create_order(customer_id):
             paid_amount = float(request.form.get('paid_amount') or 0)
         except ValueError:
             flash('Chiết khấu, VAT và số tiền đã thu cần là số hợp lệ.', 'danger')
-            return redirect(url_for('create_order', customer_id=customer.id))
+            return redirect(url_for('create_order', customer_id=customer_id))
         if not all(math.isfinite(value) for value in (discount_amount, vat_amount, paid_amount)) or paid_amount < 0:
             flash('Số tiền đã thu phải là số không âm hợp lệ.', 'danger')
-            return redirect(url_for('create_order', customer_id=customer.id))
+            return redirect(url_for('create_order', customer_id=customer_id))
         items = []
         for code, name, unit, qty, price in zip(request.form.getlist('product_code'), request.form.getlist('product_name'), request.form.getlist('unit'), request.form.getlist('quantity'), request.form.getlist('unit_price')):
             if not name.strip():
@@ -5047,12 +5114,48 @@ def create_order(customer_id):
                 item = OrderItem(product_code=code.strip(), product_name=name.strip(), unit=unit.strip(), quantity=max(float(qty or 0), 0), unit_price=max(float(price or 0), 0))
             except ValueError:
                 flash('Số lượng và đơn giá phải là số hợp lệ.', 'danger')
-                return redirect(url_for('create_order', customer_id=customer.id))
+                return redirect(url_for('create_order', customer_id=customer_id))
             items.append(item)
         if not items:
             flash('Hãy nhập ít nhất một sản phẩm.', 'danger')
-            return redirect(url_for('create_order', customer_id=customer.id))
+            return redirect(url_for('create_order', customer_id=customer_id))
         total_amount = max(sum(item.quantity * item.unit_price for item in items) - max(discount_amount, 0) + max(vat_amount, 0), 0)
+        customer_created = False
+        if customer is None:
+            try:
+                customer = find_customer_for_order_phone(
+                    direct_customer_values['phone'],
+                )
+            except ValueError as error:
+                flash(str(error), 'danger')
+                return redirect(url_for('create_order'))
+            if customer is None:
+                customer = Customer(
+                    organization_id=active_organization_id(),
+                    name=direct_customer_values['name'],
+                    phone=direct_customer_values['phone'] or None,
+                    email=direct_customer_values['email'] or None,
+                    location=(request.form.get('delivery_address') or '').strip() or None,
+                    assigned_user_id=(
+                        current_user().id if current_user().role == 'sales'
+                        else None
+                    ),
+                )
+                db.session.add(customer)
+                db.session.flush()
+                record_audit(
+                    'customer.create',
+                    'Customer',
+                    customer.id,
+                    {'source': 'order.create'},
+                )
+                add_customer_notification(
+                    customer,
+                    'customer_created',
+                    'Có khách hàng mới',
+                    f'{customer.name} vừa được thêm vào CRM.',
+                )
+                customer_created = True
         order = Order(
             organization_id=active_organization_id(),
             customer_id=customer.id,
@@ -5060,7 +5163,8 @@ def create_order(customer_id):
             total_amount=total_amount,
             status=request.form.get('status') or 'Mới',
             note=request.form.get('note', '').strip(),
-            delivery_address=request.form.get('delivery_address', '').strip(), payment_details=request.form.get('payment_details', '').strip(),
+            delivery_address=request.form.get('delivery_address', '').strip(),
+            payment_details=request.form.get('payment_details', '').strip(),
             discount_amount=max(discount_amount, 0), vat_amount=max(vat_amount, 0),
             paid_amount=paid_amount,
             sales_user_id=(
@@ -5071,6 +5175,31 @@ def create_order(customer_id):
         db.session.add(order)
         order.items.extend(items)
         db.session.flush()
+        if not customer_created:
+            previous_profile = customer_profile_snapshot(customer)
+            profile_updates = {}
+            if direct_customer_values:
+                profile_updates.update({
+                    'name': direct_customer_values['name'],
+                    'phone': direct_customer_values['phone'],
+                    'email': direct_customer_values['email'],
+                })
+            delivery_address = (request.form.get('delivery_address') or '').strip()
+            if delivery_address:
+                profile_updates['location'] = delivery_address
+            changed_fields = []
+            for field, value in profile_updates.items():
+                if value and getattr(customer, field) != value:
+                    setattr(customer, field, value)
+                    changed_fields.append(field)
+            if changed_fields:
+                notify_customer_profile_update(customer, previous_profile)
+                record_audit(
+                    'customer.update',
+                    'Customer',
+                    customer.id,
+                    {'source': 'order.create', 'fields': changed_fields},
+                )
         snapshot_order_item_costs(order)
         add_payment_notification(order, 0, paid_amount)
         record_audit('order.create', 'Order', order.id, {'customer_id': customer.id, 'total_amount': total_amount})

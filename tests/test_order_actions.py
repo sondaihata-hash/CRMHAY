@@ -1,7 +1,167 @@
 import uuid
 
-from app import Customer, Order, OrderItem, User, app, db, default_organization_id
+from app import (
+    AuditLog, Customer, Order, OrderItem, User, app, db,
+    default_organization_id,
+)
 from auth_helpers import csrf_token, login_admin
+
+
+def test_direct_order_matches_customer_by_phone_and_syncs_profile():
+    suffix = uuid.uuid4().hex[:12]
+    with app.app_context():
+        admin = User.query.filter_by(username='test_admin').first()
+        customer = Customer(
+            name=f'Old order customer {suffix}',
+            phone='+84 (901) 112-233',
+            email='old@example.com',
+            location='Old address',
+            organization_id=admin.organization_id if admin else default_organization_id(),
+            source='manual',
+        )
+        db.session.add(customer)
+        db.session.commit()
+        customer_id = customer.id
+
+    client = login_admin(app.test_client())
+    try:
+        orders_page = client.get('/orders')
+        assert orders_page.status_code == 200
+        assert 'href="/orders/create"' in orders_page.get_data(as_text=True)
+
+        form = client.get('/orders/create')
+        assert form.status_code == 200
+        form_html = form.get_data(as_text=True)
+        assert 'name="customer_name"' in form_html
+        assert 'name="customer_phone"' in form_html
+        assert 'name="customer_email"' in form_html
+        assert 'action="/orders/create"' in form_html
+
+        response = client.post(
+            '/orders/create',
+            data={
+                '_csrf_token': csrf_token(client, '/orders/create'),
+                'customer_name': f'Updated order customer {suffix}',
+                'customer_phone': '0901112233',
+                'customer_email': 'new@example.com',
+                'delivery_address': 'New address',
+                'status': 'Mới',
+                'discount_amount': '0',
+                'vat_amount': '0',
+                'paid_amount': '0',
+                'product_code': ['DIRECT-001'],
+                'product_name': ['Direct order item'],
+                'unit': ['Cái'],
+                'quantity': ['2'],
+                'unit_price': ['50000'],
+            },
+        )
+        assert response.status_code == 302
+
+        with app.app_context():
+            saved_customer = db.session.get(Customer, customer_id)
+            assert saved_customer.name == f'Updated order customer {suffix}'
+            assert saved_customer.phone == '0901112233'
+            assert saved_customer.email == 'new@example.com'
+            assert saved_customer.location == 'New address'
+            assert Customer.query.filter_by(
+                organization_id=saved_customer.organization_id,
+                phone='0901112233',
+            ).count() == 1
+            order = Order.query.filter_by(customer_id=customer_id).one()
+            assert order.delivery_address == 'New address'
+            assert order.items[0].product_name == 'Direct order item'
+    finally:
+        with app.app_context():
+            orders = Order.query.filter_by(customer_id=customer_id).all()
+            resource_ids = [str(customer_id)] + [
+                str(order.id) for order in orders
+            ]
+            for order in orders:
+                db.session.delete(order)
+            AuditLog.query.filter(
+                db.or_(
+                    db.and_(
+                        AuditLog.resource_type == 'Customer',
+                        AuditLog.resource_id == str(customer_id),
+                    ),
+                    db.and_(
+                        AuditLog.resource_type == 'Order',
+                        AuditLog.resource_id.in_(
+                            resource_ids[1:],
+                        ),
+                    ),
+                ),
+            ).delete(synchronize_session=False)
+            customer = db.session.get(Customer, customer_id)
+            if customer:
+                db.session.delete(customer)
+            db.session.commit()
+
+
+def test_direct_order_creates_customer_when_phone_is_new():
+    suffix = uuid.uuid4().hex[:12]
+    phone = '09' + str(uuid.uuid4().int % 100000000).zfill(8)
+    client = login_admin(app.test_client())
+    customer_id = None
+    try:
+        response = client.post(
+            '/orders/create',
+            data={
+                '_csrf_token': csrf_token(client, '/orders/create'),
+                'customer_name': f'New order customer {suffix}',
+                'customer_phone': phone,
+                'customer_email': '',
+                'delivery_address': 'New customer address',
+                'status': 'Mới',
+                'discount_amount': '0',
+                'vat_amount': '0',
+                'paid_amount': '0',
+                'product_code': ['DIRECT-002'],
+                'product_name': ['New customer item'],
+                'unit': ['Cái'],
+                'quantity': ['1'],
+                'unit_price': ['75000'],
+            },
+        )
+        assert response.status_code == 302
+
+        with app.app_context():
+            customer = Customer.query.filter_by(
+                name=f'New order customer {suffix}',
+            ).one()
+            customer_id = customer.id
+            assert customer.phone == phone
+            assert customer.location == 'New customer address'
+            order = Order.query.filter_by(customer_id=customer_id).one()
+            assert order.total_amount == 75000
+    finally:
+        with app.app_context():
+            if customer_id:
+                orders = Order.query.filter_by(customer_id=customer_id).all()
+                resource_ids = [str(customer_id)] + [
+                    str(order.id) for order in orders
+                ]
+                for order in orders:
+                    db.session.delete(order)
+                AuditLog.query.filter(
+                    db.or_(
+                        db.and_(
+                            AuditLog.resource_type == 'Customer',
+                            AuditLog.resource_id == str(customer_id),
+                        ),
+                        db.and_(
+                            AuditLog.resource_type == 'Order',
+                            AuditLog.resource_id.in_(
+                                resource_ids[1:],
+                            ),
+                        ),
+                    ),
+                ).delete(synchronize_session=False)
+                customer = db.session.get(Customer, customer_id)
+                if customer:
+                    db.session.delete(customer)
+            db.session.commit()
 
 
 def test_order_actions_edit_recreate_production_and_delete():

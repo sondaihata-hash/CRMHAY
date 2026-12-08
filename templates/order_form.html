@@ -17,8 +17,8 @@
   .order-totals .line { border-bottom: 1px solid #707070; display:flex; justify-content:space-between; padding: 4px 0; }
   @media (max-width: 700px) { .order-meta { grid-template-columns:1fr; } .order-totals { width:100%; } .order-sheet { font-size:12px; } }
 </style>
-<div class="section-header"><div><p class="kpi-label mb-2">{% if source_order %}Tạo lại đơn {{ source_order.code }}{% else %}Đơn đặt hàng mới{% endif %}</p><h1 class="page-title">{% if source_order %}Tạo đơn mới cho{% else %}Tạo đơn cho{% endif %} {{ customer.name }}</h1></div><a class="btn secondary-btn" href="{% if source_order %}{{ url_for('order_document', order_id=source_order.id) }}{% else %}{{ url_for('customer_detail', c_id=customer.id) }}{% endif %}">Quay lại</a></div>
-<form method="post" action="{{ url_for('create_order', customer_id=customer.id) }}" class="order-sheet">
+<div class="section-header"><div><p class="kpi-label mb-2">{% if source_order %}Tạo lại đơn {{ source_order.code }}{% elif customer %}Đơn đặt hàng mới{% else %}Tạo đơn trực tiếp{% endif %}</p><h1 class="page-title">{% if source_order %}Tạo đơn mới cho {{ customer.name }}{% elif customer %}Tạo đơn cho {{ customer.name }}{% else %}Tạo đơn hàng mới{% endif %}</h1></div><a class="btn secondary-btn" href="{% if source_order %}{{ url_for('order_document', order_id=source_order.id) }}{% elif customer %}{{ url_for('customer_detail', c_id=customer.id) }}{% else %}{{ url_for('orders') }}{% endif %}">Quay lại</a></div>
+<form method="post" action="{{ url_for('create_order', customer_id=customer.id) if customer else url_for('create_order') }}" class="order-sheet">
 <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
   <div class="order-heading">
     <p><b>{{ order_company_profile.company_name }}</b></p>
@@ -31,15 +31,16 @@
   </div>
   <div class="order-title">ĐƠN ĐẶT HÀNG</div>
   <div class="order-meta">
-    <div><label>Tên khách hàng:</label><input name="customer_name_display" value="{{ customer.name }}" readonly></div>
+    <div><label for="customer_name">Tên khách hàng:</label><input id="customer_name" name="customer_name" value="{{ customer.name if customer else '' }}" {% if customer %}readonly{% else %}required autocomplete="name"{% endif %}></div>
     <div><label>Ngày:</label><input value="{{ now().strftime('%d/%m/%Y') if now is defined else '' }}" placeholder="Tự động khi tạo" readonly></div>
-    <div><label>Địa chỉ:</label><input name="delivery_address" value="{{ (source_order.delivery_address if source_order else customer.location) or '' }}"></div>
+    <div><label>Địa chỉ:</label><input name="delivery_address" value="{{ (source_order.delivery_address if source_order else (customer.location if customer else '')) or '' }}"></div>
     <div><label>Số ĐĐH:</label><input placeholder="Tự động tạo" readonly></div>
-    <div><label>Điện thoại:</label><input value="{{ customer.phone or '' }}" readonly></div>
+    <div><label for="customer_phone">Điện thoại:</label><input id="customer_phone" name="customer_phone" type="tel" value="{{ (customer.phone or '') if customer else '' }}" {% if customer %}readonly{% else %}autocomplete="tel" placeholder="Nhập số điện thoại để tự ghép hồ sơ"{% endif %}></div>
     <div><label>Loại tiền:</label><input value="VND" readonly></div>
-    <div><label>Email:</label><input value="{{ customer.email or '' }}" readonly></div>
+    <div><label for="customer_email">Email:</label><input id="customer_email" name="customer_email" type="email" value="{{ (customer.email or '') if customer else '' }}" {% if customer %}readonly{% else %}autocomplete="email"{% endif %}></div>
     <div><label>Trạng thái:</label><select name="status"><option>Mới</option><option>Đang xử lý</option><option>Đang giao</option><option>Hoàn tất</option><option>Đã hủy</option><option>Đã gửi sản xuất</option></select></div>
   </div>
+  {% if not customer %}<p class="px-3 text-secondary small">Không cần tìm khách trước. Sau khi lưu đơn, hệ thống sẽ tự đối chiếu số điện thoại và cập nhật hồ sơ khách hàng nếu đã có.</p>{% endif %}
   <table class="items-grid" id="items"><thead><tr><th style="width:5%">STT</th><th style="width:14%">Mã hàng</th><th>Tên hàng</th><th style="width:10%">ĐVT</th><th style="width:8%">SL</th><th style="width:14%">Đơn giá</th><th style="width:16%">Thành tiền</th><th></th></tr></thead><tbody>
     {% for item in order_items %}
       <tr><td class="row-number">{{ loop.index }}</td><td><input name="product_code" value="{{ (item.product_code or '') if item else '' }}"></td><td><input name="product_name" value="{{ item.product_name if item else '' }}" required></td><td><input name="unit" value="{{ (item.unit or '') if item else 'Cái' }}"></td><td><input name="quantity" type="number" min="0" step="0.01" value="{{ item.quantity if item else 1 }}" oninput="updateTotals()"></td><td><input name="unit_price" type="number" min="0" step="1000" value="{{ item.unit_price if item else 0 }}" oninput="updateTotals()"></td><td class="line-total text-end">0</td><td><button type="button" class="btn btn-sm btn-link text-danger" onclick="this.closest('tr').remove();updateTotals()" aria-label="Xóa dòng hàng">×</button></td></tr>
