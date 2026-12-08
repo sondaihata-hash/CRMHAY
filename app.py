@@ -3920,40 +3920,6 @@ def customer_sort_order(sort_key):
     return [Customer.created_at.desc(), Customer.id.desc()]
 
 
-def customer_search_query(customer_query, q):
-    if not q:
-        return customer_query
-    search_filters = [
-        Customer.name.contains(q),
-        Customer.phone.contains(q),
-        Customer.facebook_id.contains(q),
-        Customer.email.contains(q),
-        Customer.tags.contains(q),
-        Customer.orders.any(Order.code.contains(q)),
-    ]
-    phone_digits = re.sub(r'[^0-9]', '', q)
-    if len(phone_digits) >= 6:
-        phone_terms = {phone_digits}
-        if phone_digits.startswith('0'):
-            phone_terms.add(phone_digits[1:])
-        elif phone_digits.startswith('84') and len(phone_digits) > 2:
-            phone_terms.add('0' + phone_digits[2:])
-        normalized_phone = normalized_customer_phone_expression()
-        search_filters.extend(
-            normalized_phone.contains(term)
-            for term in phone_terms if len(term) >= 6
-        )
-    return customer_query.filter(db.or_(*search_filters))
-
-
-def safe_customer_csv_value(value):
-    text_value = '' if value is None else str(value)
-    formula_candidate = text_value.lstrip(' \t\r\n')[:1]
-    if formula_candidate in {'=', '+', '-', '@'} or text_value.startswith(('\t', '\r')):
-        return "'" + text_value
-    return text_value
-
-
 @app.route('/reminders')
 def reminders():
     query = visible_reminder_query().order_by(Reminder.due_at.is_(None), Reminder.due_at.asc(), Reminder.created_at.desc())
@@ -3983,7 +3949,30 @@ def customers():
         sort = 'newest'
     sync_job_id = request.args.get('sync_job', '')
     base_query = visible_customer_query()
-    customer_query = customer_search_query(base_query, q)
+    customer_query = base_query
+
+    if q:
+        search_filters = [
+            Customer.name.contains(q),
+            Customer.phone.contains(q),
+            Customer.facebook_id.contains(q),
+            Customer.email.contains(q),
+            Customer.tags.contains(q),
+            Customer.orders.any(Order.code.contains(q)),
+        ]
+        phone_digits = re.sub(r'[^0-9]', '', q)
+        if len(phone_digits) >= 6:
+            phone_terms = {phone_digits}
+            if phone_digits.startswith('0'):
+                phone_terms.add(phone_digits[1:])
+            elif phone_digits.startswith('84') and len(phone_digits) > 2:
+                phone_terms.add('0' + phone_digits[2:])
+            normalized_phone = normalized_customer_phone_expression()
+            search_filters.extend(
+                normalized_phone.contains(term)
+                for term in phone_terms if len(term) >= 6
+            )
+        customer_query = customer_query.filter(db.or_(*search_filters))
 
     page = max(request.args.get('page', 1, type=int), 1)
     pagination = customer_query.order_by(*customer_sort_order(sort)).paginate(
@@ -4020,52 +4009,6 @@ def customers():
         sales_groups=SalesGroup.query.filter_by(
             organization_id=active_organization_id(),
         ).order_by(SalesGroup.name).all(),
-    )
-
-
-@app.route('/customers/export.csv')
-def export_customers_csv():
-    q = request.args.get('q', '')
-    sort = request.args.get('sort', 'newest')
-    if sort not in {'date', 'newest', 'page'}:
-        sort = 'newest'
-
-    customers_to_export = customer_search_query(
-        visible_customer_query(), q,
-    ).options(
-        selectinload(Customer.assigned_user),
-    ).order_by(*customer_sort_order(sort)).all()
-    output = io.StringIO(newline='')
-    writer = csv.writer(output)
-    writer.writerow([
-        'Mã khách', 'Tên khách', 'Số điện thoại', 'Email', 'Page Facebook',
-        'Nơi ở', 'Nhãn', 'Nguồn', 'Số tin nhắn', 'Tin nhắn gần nhất',
-        'Sales phụ trách',
-    ])
-    for customer in customers_to_export:
-        writer.writerow([
-            customer.id,
-            safe_customer_csv_value(customer.name),
-            safe_customer_csv_value(customer.phone),
-            safe_customer_csv_value(customer.email),
-            safe_customer_csv_value(customer.page_name),
-            safe_customer_csv_value(customer.location),
-            safe_customer_csv_value(customer.tags),
-            safe_customer_csv_value(customer.source),
-            customer.message_count or 0,
-            safe_customer_csv_value(
-                customer.last_message_date.strftime('%Y-%m-%d %H:%M:%S')
-                if customer.last_message_date else ''
-            ),
-            safe_customer_csv_value(
-                customer.assigned_user.username if customer.assigned_user else ''
-            ),
-        ])
-
-    return Response(
-        '\ufeff' + output.getvalue(),
-        mimetype='text/csv',
-        headers={'Content-Disposition': 'attachment; filename=crm_customers.csv'},
     )
 
 
