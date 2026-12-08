@@ -5198,7 +5198,11 @@ def payos_webhook():
         return {'ok': False, 'message': 'Mã đơn PayOS không hợp lệ.'}, 400
     payment = OrderPayment.query.filter_by(order_code=int(raw_order_code)).first()
     if not payment:
-        return {'ok': False, 'message': 'Không tìm thấy giao dịch PayOS.'}, 404
+        app.logger.warning(
+            'Ignoring signed PayOS webhook for unknown orderCode %s',
+            raw_order_code,
+        )
+        return {'code': '00', 'desc': 'ignored'}
 
     raw_amount = data.get('amount')
     if isinstance(raw_amount, bool) or not isinstance(raw_amount, int):

@@ -164,6 +164,18 @@ def test_payos_webhook_checks_signature_amount_and_is_idempotent(monkeypatch):
         rejected_amount = client.post('/api/payos/webhook', json=wrong_amount)
         assert rejected_amount.status_code == 400
 
+        unknown_order_code = uuid.uuid4().int % 900000000 + 100000000
+        unknown_event_data = {'orderCode': unknown_order_code, 'amount': 80000}
+        unknown_event = {
+            'code': '00',
+            'success': True,
+            'data': unknown_event_data,
+            'signature': app_module._payos_signature(unknown_event_data, secret),
+        }
+        ignored_unknown = client.post('/api/payos/webhook', json=unknown_event)
+        assert ignored_unknown.status_code == 200
+        assert ignored_unknown.json == {'code': '00', 'desc': 'ignored'}
+
         valid_event = {
             'code': '00',
             'success': True,
