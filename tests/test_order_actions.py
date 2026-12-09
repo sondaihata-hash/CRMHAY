@@ -145,9 +145,11 @@ def test_direct_order_creates_customer_when_phone_is_new():
         document = client.get(f'/orders/{order_id}')
         assert document.status_code == 200
         document_html = document.get_data(as_text=True)
-        assert 'Tiền đặt cọc: 15,000 đ' in document_html
-        assert 'Còn lại sau đặt cọc: 60,000 đ' in document_html
-        assert 'Còn phải thu: 75,000 đ' in document_html
+        assert 'Tổng đơn hàng: 75,000 đ' in document_html
+        assert 'Tiền đặt cọc theo đơn: 15,000 đ' in document_html
+        assert 'Đã thu: 0 đ' in document_html
+        assert 'Công nợ còn lại: 75,000 đ' in document_html
+        assert 'Còn lại sau đặt cọc:' not in document_html
     finally:
         with app.app_context():
             if customer_id:

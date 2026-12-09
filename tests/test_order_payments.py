@@ -190,8 +190,8 @@ def test_payos_collects_deposit_before_the_remaining_balance(monkeypatch):
         document = client.get(f'/orders/{order_id}')
         document_html = document.get_data(as_text=True)
         assert 'Đang chờ thanh toán phần còn lại' in document_html
-        assert 'Tiền đặt cọc: 30,000 đ' in document_html
-        assert 'Đã thanh toán: 30,000 đ' in document_html
+        assert 'Tiền đặt cọc theo đơn: 30,000 đ' in document_html
+        assert 'Đã thu: 30,000 đ' in document_html
     finally:
         _cleanup_order(order_id, customer_id)
 
