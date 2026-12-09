@@ -7145,7 +7145,20 @@ def process_facebook_webhook_message(
 
 @app.route('/messages')
 def facebook_inbox():
-    return redirect(url_for('customers'))
+    user = current_user()
+    is_admin = user.role == 'admin'
+    sales_users = (
+        visible_user_query().filter_by(
+            role='sales', is_active=True,
+        ).order_by(User.username).all()
+        if is_admin else []
+    )
+    return render_template(
+        'facebook_inbox.html',
+        is_admin=is_admin,
+        sales_users=sales_users,
+        csrf_value=csrf_token(),
+    )
 
 
 @app.route('/api/messenger/pages')
@@ -7156,6 +7169,20 @@ def facebook_inbox_pages():
     return {
         'pages': [{'id': page.page_id, 'name': page.page_name} for page in pages],
     }
+
+
+@app.route('/api/messenger/unread-count')
+def facebook_inbox_unread_count():
+    user = current_user()
+    query = FacebookInboxConversation.query.filter_by(
+        organization_id=active_organization_id(),
+        is_unread=True,
+    )
+    if user.role != 'admin':
+        query = query.join(
+            FacebookInboxConversation.customer,
+        ).filter(Customer.assigned_user_id == user.id)
+    return {'unread_count': query.count()}
 
 
 @app.route('/api/messenger/conversations')

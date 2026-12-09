@@ -134,6 +134,9 @@
         text-align: center;
       }
 
+      .messenger-nav-link { position: relative; padding-right: 1.35rem !important; }
+      .messenger-unread-badge { top: 0.1rem; right: 0; }
+
       .notification-menu {
         width: min(360px, calc(100vw - 2rem));
         max-height: min(70vh, 480px);
@@ -496,6 +499,7 @@
           <ul class="navbar-nav me-auto mb-2 mb-lg-0">
             <li class="nav-item"><a class="nav-link {% if request.path == '/' %}active{% endif %}" {% if request.path == '/' %}aria-current="page"{% endif %} href="/">Tổng quan</a></li>
             <li class="nav-item"><a class="nav-link {% if request.path.startswith('/customers') %}active{% endif %}" {% if request.path.startswith('/customers') %}aria-current="page"{% endif %} href="/customers">Khách hàng</a></li>
+            <li class="nav-item"><a class="nav-link messenger-nav-link {% if request.path.startswith('/messages') %}active{% endif %}" id="messengerNavLink" {% if request.path.startswith('/messages') %}aria-current="page"{% endif %} href="{{ url_for('facebook_inbox') }}" aria-label="Tin nhắn">Tin nhắn<span class="notification-badge messenger-unread-badge d-none" id="messengerUnreadBadge" aria-live="polite"></span></a></li>
             <li class="nav-item"><a class="nav-link {% if request.path.startswith('/orders') %}active{% endif %}" {% if request.path.startswith('/orders') %}aria-current="page"{% endif %} href="/orders">Đơn hàng</a></li>
             {% if user and user.role == 'admin' %}
               <li class="nav-item"><a class="nav-link {% if request.path.startswith('/sales-groups') %}active{% endif %}" {% if request.path.startswith('/sales-groups') %}aria-current="page"{% endif %} href="/sales-groups">Nhóm Sales</a></li>
@@ -550,6 +554,8 @@
     {% if user %}
       <script>
         (() => {
+          const messengerLink = document.getElementById('messengerNavLink');
+          const messengerBadge = document.getElementById('messengerUnreadBadge');
           const bell = document.getElementById('notificationBell');
           const badge = document.getElementById('notificationBadge');
           const list = document.getElementById('notificationList');
@@ -558,6 +564,26 @@
           let loading = false;
           let previousUnreadCount = null;
           let knownNotificationIds = null;
+
+          async function refreshMessengerUnreadCount() {
+            try {
+              const response = await fetch('/api/messenger/unread-count', {
+                headers: { Accept: 'application/json' },
+                credentials: 'same-origin'
+              });
+              if (!response.ok) throw new Error(`Tải số tin nhắn chưa đọc thất bại (${response.status}).`);
+              const data = await response.json();
+              const count = Number(data.unread_count) || 0;
+              messengerBadge.textContent = count > 99 ? '99+' : String(count);
+              messengerBadge.classList.toggle('d-none', count < 1);
+              messengerLink.setAttribute(
+                'aria-label',
+                count ? `Tin nhắn, ${count} hội thoại chưa đọc` : 'Tin nhắn'
+              );
+            } catch (error) {
+              console.error(error);
+            }
+          }
 
           function announcePaymentNotifications(items) {
             if (knownNotificationIds === null) {
@@ -707,6 +733,8 @@
             }
           });
 
+          refreshMessengerUnreadCount();
+          window.setInterval(refreshMessengerUnreadCount, 15000);
           refreshNotifications();
           window.setInterval(refreshNotifications, 15000);
         })();

@@ -36,13 +36,16 @@ def create_inbox_fixture():
             role='sales',
             organization_id=organization_id,
         )
+        db.session.add(sales)
+        db.session.flush()
         customer = Customer(
             name=f'Inbox Customer {suffix}',
             facebook_id=f'PSID_{suffix}',
             organization_id=organization_id,
+            assigned_user_id=sales.id,
             source='facebook',
         )
-        db.session.add_all([sales, customer])
+        db.session.add(customer)
         db.session.flush()
         page = FacebookInboxPage(
             organization_id=organization_id,
@@ -106,22 +109,66 @@ def cleanup_inbox_fixture(fixture):
         db.session.commit()
 
 
-def test_generic_message_route_redirects_to_customer_list():
+def test_messages_route_opens_inbox_and_adds_navigation_link():
     anonymous = app.test_client().get('/messages')
     assert anonymous.status_code == 302
 
     client = login_admin(app.test_client())
     response = client.get('/messages')
-    assert response.status_code == 302
-    assert response.headers['Location'].endswith('/customers')
-
-    customer_page = client.get('/customers')
-    assert customer_page.status_code == 200
-    navigation = customer_page.get_data(as_text=True).split(
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert 'Facebook Messenger' in html
+    assert 'messengerUnreadBadge' in html
+    navigation = html.split(
         '<ul class="navbar-nav me-auto mb-2 mb-lg-0">', 1,
     )[1].split('</ul>', 1)[0]
-    assert 'Tin nhắn' not in navigation
+    assert 'href="/messages"' in navigation
+    assert 'Tin nhắn' in navigation
     assert 'Nhắc việc' not in navigation
+
+
+def test_sales_messenger_inbox_and_unread_count_are_assignment_scoped():
+    fixture = create_inbox_fixture()
+    other_fixture = create_inbox_fixture()
+    try:
+        with app.app_context():
+            db.session.get(
+                FacebookInboxConversation, fixture['conversation_id'],
+            ).is_unread = True
+            db.session.get(
+                FacebookInboxConversation, other_fixture['conversation_id'],
+            ).is_unread = True
+            db.session.commit()
+
+        sales_client = app.test_client()
+        login = sales_client.post(
+            '/login',
+            data={
+                'username': fixture['sales_username'],
+                'password': 'SalesPass123!',
+            },
+        )
+        assert login.status_code == 302
+
+        inbox = sales_client.get('/messages')
+        assert inbox.status_code == 200
+        assert 'Facebook Messenger' in inbox.get_data(as_text=True)
+
+        unread = sales_client.get('/api/messenger/unread-count')
+        assert unread.status_code == 200
+        assert unread.json == {'unread_count': 1}
+
+        conversations = sales_client.get('/api/messenger/conversations')
+        assert [
+            item['id'] for item in conversations.json['conversations']
+        ] == [fixture['conversation_id']]
+
+        admin_client = login_admin(app.test_client())
+        admin_unread = admin_client.get('/api/messenger/unread-count')
+        assert admin_unread.json == {'unread_count': 2}
+    finally:
+        cleanup_inbox_fixture(other_fixture)
+        cleanup_inbox_fixture(fixture)
 
 
 def test_customer_profile_shows_only_its_messenger_conversations():

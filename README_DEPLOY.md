@@ -123,6 +123,11 @@ trong mỗi hội thoại. Phân công, nhãn, trạng thái và đã đọc/ch�
 tin quản lý riêng trong CRM. Admin cấu hình webhook và đồng bộ Page tại
 **Cài đặt → Cấu hình & đồng bộ Messenger**.
 
+Mục **Tin nhắn** trên thanh điều hướng mở hộp thư tổng hợp. Admin xem mọi hội
+thoại trong tổ chức; Sales chỉ xem hội thoại của khách hàng được giao cho mình.
+Huy hiệu đỏ hiển thị số hội thoại chưa đọc, cập nhật mỗi 15 giây và giảm khi
+Sales/Admin mở hội thoại.
+
 1. Đảm bảo máy chủ CRM đã có Page Access Token hoặc System User Token trong
    cấu hình hệ thống (Environment hoặc cài đặt token hiện có), không phải tại
    trang thông tin công ty. Meta yêu cầu Page token với các quyền phù hợp, gồm
