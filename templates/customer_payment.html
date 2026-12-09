@@ -8,7 +8,12 @@
     {% elif payment.status == 'cancelled' %}
       <div class="alert alert-secondary">Liên kết thanh toán này đã hết hiệu lực. Vui lòng liên hệ nhân viên bán hàng để nhận mã mới.</div>
     {% else %}
-      <p>Số tiền cần thanh toán: <strong>{{ '{:,.0f}'.format(payment.amount) }} đ</strong></p>
+      <p>
+        {% if payment.installment == 'deposit' %}Tiền đặt cọc cần thanh toán:
+        {% elif payment.installment == 'balance' %}Tiền còn lại cần thanh toán:
+        {% else %}Số tiền cần thanh toán:{% endif %}
+        <strong>{{ '{:,.0f}'.format(payment.amount) }} đ</strong>
+      </p>
       {% if qr_image %}
         <img class="img-fluid mb-3" src="{{ qr_image }}" alt="Mã QR thanh toán PayOS" width="260" height="260">
       {% endif %}

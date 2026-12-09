@@ -377,6 +377,7 @@ class Order(db.Model):
     discount_amount = db.Column(db.Float, nullable=False, default=0)
     vat_amount = db.Column(db.Float, nullable=False, default=0)
     payment_details = db.Column(db.String(400), nullable=True)
+    deposit_amount = db.Column(db.Float, nullable=False, default=0)
     paid_amount = db.Column(db.Float, nullable=False, default=0)
     sales_user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True, index=True)
     commission_override = db.Column(db.Float, nullable=True)
@@ -4121,6 +4122,7 @@ def ensure_order_columns():
         'discount_amount': 'FLOAT DEFAULT 0',
         'vat_amount': 'FLOAT DEFAULT 0',
         'payment_details': 'TEXT',
+        'deposit_amount': 'FLOAT DEFAULT 0',
         'paid_amount': 'FLOAT DEFAULT 0',
         'sales_user_id': 'INTEGER',
         'commission_override': 'FLOAT',
@@ -5338,8 +5340,8 @@ def create_order(customer_id):
                 request.form.get('discount_amount'), 'Chiết khấu',
             )
             vat_amount = parse_vnd_amount(request.form.get('vat_amount'), 'VAT')
-            paid_amount = parse_vnd_amount(
-                request.form.get('paid_amount'), 'Số tiền đã thu',
+            deposit_amount = parse_vnd_amount(
+                request.form.get('deposit_amount'), 'Tiền đặt cọc',
             )
         except ValueError as error:
             flash(str(error), 'danger')
@@ -5367,6 +5369,8 @@ def create_order(customer_id):
             total_amount = calculate_order_total(
                 items, discount_amount, vat_amount,
             )
+            if deposit_amount > total_amount:
+                raise ValueError('Tiền đặt cọc không được lớn hơn tổng tiền đơn.')
         except ValueError as error:
             flash(str(error), 'danger')
             return redirect(url_for('create_order', customer_id=customer_id))
@@ -5416,7 +5420,8 @@ def create_order(customer_id):
             delivery_address=request.form.get('delivery_address', '').strip(),
             payment_details=request.form.get('payment_details', '').strip(),
             discount_amount=max(discount_amount, 0), vat_amount=max(vat_amount, 0),
-            paid_amount=paid_amount,
+            deposit_amount=deposit_amount,
+            paid_amount=0,
             sales_user_id=(
                 current_user().id if current_user().role == 'sales'
                 else customer.assigned_user_id
@@ -5451,7 +5456,6 @@ def create_order(customer_id):
                     {'source': 'order.create', 'fields': changed_fields},
                 )
         snapshot_order_item_costs(order)
-        add_payment_notification(order, 0, paid_amount)
         record_audit('order.create', 'Order', order.id, {'customer_id': customer.id, 'total_amount': total_amount})
         db.session.commit()
         update_customer_points(customer.id)
@@ -5503,11 +5507,16 @@ def edit_order(order_id):
         try:
             discount_amount = parse_vnd_amount(request.form.get('discount_amount'), 'Chiết khấu')
             vat_amount = parse_vnd_amount(request.form.get('vat_amount'), 'VAT')
+            deposit_amount = parse_vnd_amount(
+                request.form.get('deposit_amount'), 'Tiền đặt cọc',
+            )
             paid_amount = parse_vnd_amount(request.form.get('paid_amount'), 'Số tiền đã thu')
             items = parse_order_items(request.form)
             total_amount = calculate_order_total(
                 items, discount_amount, vat_amount,
             )
+            if deposit_amount > total_amount:
+                raise ValueError('Tiền đặt cọc không được lớn hơn tổng tiền đơn.')
         except ValueError as error:
             flash(str(error), 'danger')
             return redirect(url_for('edit_order', order_id=order.id))
@@ -5532,6 +5541,7 @@ def edit_order(order_id):
             old_items != new_items
             or order.discount_amount != discount_amount
             or order.vat_amount != vat_amount
+            or order.deposit_amount != deposit_amount
         )
         paid_amount_changed = order.paid_amount != paid_amount
         pending_payment = (
@@ -5556,6 +5566,7 @@ def edit_order(order_id):
         order.discount_amount = discount_amount
         order.vat_amount = vat_amount
         order.total_amount = total_amount
+        order.deposit_amount = deposit_amount
         previous_paid_amount = order.paid_amount or 0
         order.paid_amount = paid_amount
         order.status = status
@@ -5921,11 +5932,18 @@ def update_order_payment(order_id):
 @app.route('/orders/<int:order_id>/payment/payos', methods=['POST'])
 def create_order_payment(order_id):
     order = get_visible_order(order_id)
-    if order.payment and order.payment.status == 'paid':
-        flash('Đơn hàng này đã thanh toán thành công qua PayOS.', 'success')
-        return redirect(url_for('order_document', order_id=order.id))
-
-    amount = int(round(max((order.total_amount or 0) - (order.paid_amount or 0), 0)))
+    remaining_amount = int(round(max(
+        (order.total_amount or 0) - (order.paid_amount or 0), 0,
+    )))
+    deposit_remaining = int(round(max(
+        (order.deposit_amount or 0) - (order.paid_amount or 0), 0,
+    )))
+    if deposit_remaining > 0:
+        amount = min(remaining_amount, deposit_remaining)
+        installment = 'deposit'
+    else:
+        amount = remaining_amount
+        installment = 'balance' if (order.deposit_amount or 0) > 0 else 'full'
     if amount <= 0:
         flash('Đơn hàng không còn số dư cần thanh toán.', 'warning')
         return redirect(url_for('order_document', order_id=order.id))
@@ -5939,10 +5957,27 @@ def create_order_payment(order_id):
         and payment.payment_method == 'payos'
         and payment.status == 'pending'
         and payment.amount == amount
+        and payment.installment == installment
         and payment.checkout_url
         and payment.qr_code
     ):
         return redirect(url_for('order_document', order_id=order.id))
+
+    if (
+        payment
+        and payment.payment_method == 'payos'
+        and payment.status == 'pending'
+        and payment.checkout_url
+    ):
+        try:
+            _payos_cancel_order_link(payment)
+        except RuntimeError as error:
+            flash(f'Không thể cập nhật khoản thanh toán: {error}', 'danger')
+            return redirect(url_for('order_document', order_id=order.id))
+        payment.status = 'cancelled'
+        record_audit('order.payment_cancelled', 'OrderPayment', payment.id, {
+            'reason': 'payment_amount_changed',
+        })
 
     if payment is None:
         payment = OrderPayment(
@@ -5954,6 +5989,7 @@ def create_order_payment(order_id):
             amount=amount,
             payment_method='payos',
             status='pending',
+            installment=installment,
         )
         db.session.add(payment)
     else:
@@ -5964,6 +6000,7 @@ def create_order_payment(order_id):
         payment.amount = amount
         payment.payment_method = 'payos'
         payment.status = 'pending'
+        payment.installment = installment
         payment.checkout_url = None
         payment.qr_code = None
         payment.provider_payload = None
@@ -5983,6 +6020,7 @@ def create_order_payment(order_id):
     record_audit('order.payment_created', 'OrderPayment', payment.id, {
         'amount': amount,
         'provider': 'payos',
+        'installment': installment,
     }, organization_id)
     db.session.commit()
     flash('Đã tạo mã QR và liên kết thanh toán PayOS.', 'success')
@@ -8066,6 +8104,7 @@ def serialize_customer_message(message):
 def serialize_order(o):
     return {
         'id': o.id, 'code': o.code, 'total_amount': o.total_amount,
+        'deposit_amount': o.deposit_amount or 0,
         'paid_amount': o.paid_amount or 0,
         'status': o.status, 'note': o.note,
         'delivery_address': o.delivery_address,
@@ -8783,6 +8822,9 @@ def api_create_order():
     try:
         discount = parse_vnd_amount(data.get('discount_amount'), 'Chiết khấu')
         vat = parse_vnd_amount(data.get('vat_amount'), 'VAT')
+        deposit_amount = parse_vnd_amount(
+            data.get('deposit_amount'), 'Tiền đặt cọc',
+        )
         paid_amount = parse_vnd_amount(
             data.get('paid_amount'), 'Số tiền đã thu',
         )
@@ -8795,6 +8837,8 @@ def api_create_order():
         return {'error': 'Trạng thái đơn hàng không hợp lệ.'}, 400
     try:
         total = calculate_order_total(items, discount, vat)
+        if deposit_amount > total:
+            raise ValueError('Tiền đặt cọc không được lớn hơn tổng tiền đơn.')
     except ValueError as error:
         return {'error': str(error)}, 400
     api_user = api_current_user()
@@ -8843,6 +8887,7 @@ def api_create_order():
         delivery_address=str(data.get('delivery_address') or '').strip(),
         payment_details=str(data.get('payment_details') or '').strip(),
         discount_amount=discount, vat_amount=vat,
+        deposit_amount=deposit_amount,
         paid_amount=paid_amount,
         sales_user_id=(
             api_user.id if api_user.role == 'sales' else c.assigned_user_id

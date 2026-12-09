@@ -9,7 +9,7 @@ from app import (
 from auth_helpers import csrf_token, login_admin
 
 
-def _create_order():
+def _create_order(paid_amount=20000, deposit_amount=0):
     suffix = uuid.uuid4().hex[:12]
     with app.app_context():
         admin = User.query.filter_by(username='test_admin').first()
@@ -25,7 +25,8 @@ def _create_order():
             customer_id=customer.id,
             code=f'PAY-{suffix}',
             total_amount=100000,
-            paid_amount=20000,
+            deposit_amount=deposit_amount,
+            paid_amount=paid_amount,
             status='Mới',
             discount_amount=0,
             vat_amount=0,
@@ -117,6 +118,80 @@ def test_order_payment_creates_payos_qr_and_public_payment_page(monkeypatch):
         assert 'test-qr-payload' not in public_html
         assert 'Tiếp tục thanh toán PayOS' in public_html
         assert 'data:image/svg+xml;base64,' in public_html
+    finally:
+        _cleanup_order(order_id, customer_id)
+
+
+def test_payos_collects_deposit_before_the_remaining_balance(monkeypatch):
+    monkeypatch.setenv('PAYOS_CLIENT_ID', 'test-client')
+    monkeypatch.setenv('PAYOS_API_KEY', 'test-api-key')
+    monkeypatch.setenv('PAYOS_WEBHOOK_SECRET', 'test-checksum-secret')
+    requests = []
+
+    def fake_urlopen(request, timeout):
+        requests.append(json.loads(request.data.decode()))
+        return _FakePayOSResponse(json.dumps({
+            'code': '00',
+            'data': {
+                'checkoutUrl': 'https://payos.example/checkout',
+                'qrCode': 'test-qr-payload',
+            },
+        }).encode())
+
+    monkeypatch.setattr(app_module, 'urlopen', fake_urlopen)
+    customer_id, order_id = _create_order(paid_amount=0, deposit_amount=30000)
+    client = login_admin(app.test_client())
+    try:
+        token = csrf_token(client, f'/orders/{order_id}')
+        deposit_link = client.post(
+            f'/orders/{order_id}/payment/payos',
+            data={'_csrf_token': token},
+        )
+        assert deposit_link.status_code == 302
+        assert requests[0]['amount'] == 30000
+
+        with app.app_context():
+            payment = OrderPayment.query.filter_by(order_id=order_id).one()
+            deposit_order_code = payment.order_code
+            assert payment.installment == 'deposit'
+            assert payment.amount == 30000
+
+        event_data = {'orderCode': deposit_order_code, 'amount': 30000}
+        webhook = {
+            'code': '00',
+            'success': True,
+            'data': event_data,
+            'signature': app_module._payos_signature(
+                event_data, 'test-checksum-secret',
+            ),
+        }
+        accepted = app.test_client().post('/api/payos/webhook', json=webhook)
+        assert accepted.status_code == 200
+
+        with app.app_context():
+            order = db.session.get(Order, order_id)
+            payment = OrderPayment.query.filter_by(order_id=order_id).one()
+            assert order.paid_amount == 30000
+            assert payment.status == 'paid'
+
+        balance_link = client.post(
+            f'/orders/{order_id}/payment/payos',
+            data={'_csrf_token': token},
+        )
+        assert balance_link.status_code == 302
+        assert requests[1]['amount'] == 70000
+        with app.app_context():
+            payment = OrderPayment.query.filter_by(order_id=order_id).one()
+            assert payment.status == 'pending'
+            assert payment.installment == 'balance'
+            assert payment.amount == 70000
+            assert payment.order_code != deposit_order_code
+
+        document = client.get(f'/orders/{order_id}')
+        document_html = document.get_data(as_text=True)
+        assert 'Đang chờ thanh toán phần còn lại' in document_html
+        assert 'Tiền đặt cọc: 30,000 đ' in document_html
+        assert 'Đã thanh toán: 30,000 đ' in document_html
     finally:
         _cleanup_order(order_id, customer_id)
 

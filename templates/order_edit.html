@@ -48,21 +48,29 @@
     <button class="btn btn-sm btn-outline-secondary mb-3" type="button" onclick="addOrderEditItem()">+ Thêm sản phẩm</button>
 
     <div class="row g-3 mb-3">
-      <div class="col-md-4">
+      <div class="col-md-3">
         <label class="form-label" for="discount-amount">Chiết khấu</label>
         <input class="form-control" id="discount-amount" name="discount_amount" type="number" min="0" step="any" value="{{ order.discount_amount or 0 }}">
       </div>
-      <div class="col-md-4">
+      <div class="col-md-3">
         <label class="form-label" for="vat-amount">VAT</label>
         <input class="form-control" id="vat-amount" name="vat_amount" type="number" min="0" step="any" value="{{ order.vat_amount or 0 }}">
       </div>
-      <div class="col-md-4">
-        <label class="form-label" for="paid-amount">Tiền đặt cọc / tổng đã thu</label>
+      <div class="col-md-3">
+        <label class="form-label" for="deposit-amount">Tiền đặt cọc cần thanh toán</label>
+        <input class="form-control" id="deposit-amount" name="deposit_amount" type="number" min="0" step="any" value="{{ order.deposit_amount or 0 }}">
+      </div>
+      <div class="col-md-3">
+        <label class="form-label" for="paid-amount">Đã thu thực tế</label>
         <input class="form-control" id="paid-amount" name="paid_amount" type="number" min="0" step="any" value="{{ order.paid_amount or 0 }}">
-        <small class="form-text text-secondary">Nhập tổng số tiền khách đã trả đến hiện tại; nếu mới đặt cọc, nhập tiền cọc.</small>
+        <small class="form-text text-secondary">Tổng tiền khách đã thanh toán đến hiện tại.</small>
       </div>
     </div>
-    <p class="small text-secondary mb-3">Còn phải thu: <strong id="edit-balance-due">0 đ</strong></p>
+    <p class="small text-secondary mb-3">
+      Còn lại sau đặt cọc: <strong id="edit-balance-after-deposit">0 đ</strong>
+      <span class="mx-2">·</span>
+      Còn phải thu thực tế: <strong id="edit-balance-due">0 đ</strong>
+    </p>
     <label class="form-label" for="order-note">Ghi chú</label>
     <textarea class="form-control mb-3" id="order-note" name="note" rows="3">{{ order.note or '' }}</textarea>
     <label class="form-label" for="payment-details">Thông tin thanh toán</label>
@@ -80,8 +88,11 @@
       }, 0);
       const discount = Number(document.getElementById('discount-amount').value) || 0;
       const vat = Number(document.getElementById('vat-amount').value) || 0;
+      const deposit = Number(document.getElementById('deposit-amount').value) || 0;
       const paid = Number(document.getElementById('paid-amount').value) || 0;
       const total = Math.max(subtotal - discount + vat, 0);
+      document.getElementById('edit-balance-after-deposit').textContent =
+        `${Math.max(total - deposit, 0).toLocaleString('vi-VN')} đ`;
       document.getElementById('edit-balance-due').textContent =
         `${Math.max(total - paid, 0).toLocaleString('vi-VN')} đ`;
     }
