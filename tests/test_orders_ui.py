@@ -55,6 +55,7 @@ def test_order_list_filters_by_payment_state_and_shows_amount_received():
         assert f'PAY-{suffix}-UNPAID' not in partial_html
         assert f'PAY-{suffix}-PAID' not in partial_html
         assert 'Đã thu 500 đ' in partial_html
+        assert 'Còn phải thu 500 đ' in partial_html
 
         paid_response = client.get('/orders?payment=paid')
         paid_html = paid_response.get_data(as_text=True)

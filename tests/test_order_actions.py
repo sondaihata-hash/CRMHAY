@@ -35,6 +35,8 @@ def test_direct_order_matches_customer_by_phone_and_syncs_profile():
         assert 'name="customer_name"' in form_html
         assert 'name="customer_phone"' in form_html
         assert 'name="customer_email"' in form_html
+        assert 'Tiền đặt cọc / đã thanh toán trước' in form_html
+        assert 'id="balanceDue"' in form_html
         assert 'action="/orders/create"' in form_html
 
         response = client.post(
@@ -116,7 +118,7 @@ def test_direct_order_creates_customer_when_phone_is_new():
                 'status': 'Mới',
                 'discount_amount': '0',
                 'vat_amount': '0',
-                'paid_amount': '0',
+                'paid_amount': '15000',
                 'product_code': ['DIRECT-002'],
                 'product_name': ['New customer item'],
                 'unit': ['Cái'],
@@ -135,6 +137,12 @@ def test_direct_order_creates_customer_when_phone_is_new():
             assert customer.location == 'New customer address'
             order = Order.query.filter_by(customer_id=customer_id).one()
             assert order.total_amount == 75000
+            assert order.paid_amount == 15000
+            order_id = order.id
+
+        document = client.get(f'/orders/{order_id}')
+        assert document.status_code == 200
+        assert 'Còn phải thu: 60,000 đ' in document.get_data(as_text=True)
     finally:
         with app.app_context():
             if customer_id:
@@ -211,6 +219,12 @@ def test_order_actions_edit_recreate_production_and_delete():
         assert f'/orders/{order_id}/recreate' in detail_html
         assert f'/orders/{order_id}/production' in detail_html
         assert f'/orders/{order_id}/delete' in detail_html
+
+        edit_page = client.get(f'/orders/{order_id}/edit')
+        edit_html = edit_page.get_data(as_text=True)
+        assert edit_page.status_code == 200
+        assert 'Tiền đặt cọc / tổng đã thu' in edit_html
+        assert 'id="edit-balance-due"' in edit_html
 
         recreate = client.get(f'/orders/{order_id}/recreate')
         assert recreate.status_code == 200

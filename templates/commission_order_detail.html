@@ -69,12 +69,12 @@
 
       <section class="panel p-4 mb-4">
         <h2 class="section-title">Cập nhật thanh toán</h2>
-        <p class="small text-secondary mt-2">Đã thu {{ '{:,.0f}'.format(order.paid_amount or 0) }} / {{ '{:,.0f}'.format(order.total_amount) }} đ</p>
+        <p class="small text-secondary mt-2">Đã thu {{ '{:,.0f}'.format(order.paid_amount or 0) }} đ · Còn phải thu <span id="remaining-balance">{{ '{:,.0f}'.format([order.total_amount - (order.paid_amount or 0), 0]|max) }}</span> đ</p>
         <form method="post" action="{{ url_for('update_order_payment', order_id=order.id) }}" class="row g-2 align-items-end">
           <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
           <div class="col-8">
-            <label class="form-label" for="paid-amount">Tổng tiền đã nhận</label>
-            <input class="form-control" id="paid-amount" name="paid_amount" type="number" min="0" step="1" value="{{ order.paid_amount or 0 }}" required>
+            <label class="form-label" for="paid-amount">Tổng tiền đã nhận lũy kế (bao gồm đặt cọc)</label>
+            <input class="form-control" id="paid-amount" name="paid_amount" type="number" min="0" step="1" value="{{ order.paid_amount or 0 }}" data-total="{{ order.total_amount }}" required>
           </div>
           <div class="col-4 d-grid"><button class="btn primary-btn">Lưu</button></div>
         </form>
@@ -96,4 +96,12 @@
       {% endif %}
     </div>
   </div>
+  <script>
+    const paidAmountInput = document.getElementById('paid-amount');
+    const remainingBalance = document.getElementById('remaining-balance');
+    paidAmountInput.addEventListener('input', () => {
+      const balance = Math.max(Number(paidAmountInput.dataset.total) - (Number(paidAmountInput.value) || 0), 0);
+      remainingBalance.textContent = balance.toLocaleString('vi-VN');
+    });
+  </script>
 {% endblock %}

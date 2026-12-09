@@ -8,7 +8,7 @@
     <a class="btn secondary-btn" href="{{ url_for('order_document', order_id=order.id) }}">Quay lại đơn hàng</a>
   </div>
 
-  <form method="post" class="panel p-4">
+  <form method="post" class="panel p-4" id="order-edit-form">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
     <p><strong>Khách hàng:</strong> {{ order.customer.name }}</p>
     <div class="row g-3 mb-4">
@@ -39,7 +39,7 @@
               <td><input class="form-control" name="unit" value="{{ item.unit or '' }}"></td>
               <td><input class="form-control" name="quantity" type="number" min="0" step="0.01" value="{{ item.quantity }}" required></td>
               <td><input class="form-control" name="unit_price" type="number" min="0" step="any" value="{{ item.unit_price }}" required></td>
-              <td><button class="btn btn-sm btn-outline-danger" type="button" onclick="this.closest('tr').remove()" aria-label="Xóa dòng hàng">Xóa</button></td>
+              <td><button class="btn btn-sm btn-outline-danger" type="button" onclick="this.closest('tr').remove();updateOrderEditBalance()" aria-label="Xóa dòng hàng">Xóa</button></td>
             </tr>
           {% endfor %}
         </tbody>
@@ -57,10 +57,12 @@
         <input class="form-control" id="vat-amount" name="vat_amount" type="number" min="0" step="any" value="{{ order.vat_amount or 0 }}">
       </div>
       <div class="col-md-4">
-        <label class="form-label" for="paid-amount">Khách đã thanh toán</label>
+        <label class="form-label" for="paid-amount">Tiền đặt cọc / tổng đã thu</label>
         <input class="form-control" id="paid-amount" name="paid_amount" type="number" min="0" step="any" value="{{ order.paid_amount or 0 }}">
+        <small class="form-text text-secondary">Nhập tổng số tiền khách đã trả đến hiện tại; nếu mới đặt cọc, nhập tiền cọc.</small>
       </div>
     </div>
+    <p class="small text-secondary mb-3">Còn phải thu: <strong id="edit-balance-due">0 đ</strong></p>
     <label class="form-label" for="order-note">Ghi chú</label>
     <textarea class="form-control mb-3" id="order-note" name="note" rows="3">{{ order.note or '' }}</textarea>
     <label class="form-label" for="payment-details">Thông tin thanh toán</label>
@@ -69,10 +71,29 @@
   </form>
 
   <script>
+    function updateOrderEditBalance() {
+      const rows = document.querySelectorAll('#order-edit-items tbody tr');
+      const subtotal = Array.from(rows).reduce((sum, row) => {
+        const quantity = Number(row.querySelector('[name="quantity"]').value) || 0;
+        const unitPrice = Number(row.querySelector('[name="unit_price"]').value) || 0;
+        return sum + quantity * unitPrice;
+      }, 0);
+      const discount = Number(document.getElementById('discount-amount').value) || 0;
+      const vat = Number(document.getElementById('vat-amount').value) || 0;
+      const paid = Number(document.getElementById('paid-amount').value) || 0;
+      const total = Math.max(subtotal - discount + vat, 0);
+      document.getElementById('edit-balance-due').textContent =
+        `${Math.max(total - paid, 0).toLocaleString('vi-VN')} đ`;
+    }
+
     function addOrderEditItem() {
       const row = document.createElement('tr');
-      row.innerHTML = `<td><input class="form-control" name="product_code"></td><td><input class="form-control" name="product_name" required></td><td><input class="form-control" name="unit"></td><td><input class="form-control" name="quantity" type="number" min="0" step="0.01" value="1" required></td><td><input class="form-control" name="unit_price" type="number" min="0" step="any" value="0" required></td><td><button class="btn btn-sm btn-outline-danger" type="button" onclick="this.closest('tr').remove()" aria-label="Xóa dòng hàng">Xóa</button></td>`;
+      row.innerHTML = `<td><input class="form-control" name="product_code"></td><td><input class="form-control" name="product_name" required></td><td><input class="form-control" name="unit"></td><td><input class="form-control" name="quantity" type="number" min="0" step="0.01" value="1" required></td><td><input class="form-control" name="unit_price" type="number" min="0" step="any" value="0" required></td><td><button class="btn btn-sm btn-outline-danger" type="button" onclick="this.closest('tr').remove();updateOrderEditBalance()" aria-label="Xóa dòng hàng">Xóa</button></td>`;
       document.querySelector('#order-edit-items tbody').appendChild(row);
+      updateOrderEditBalance();
     }
+
+    document.getElementById('order-edit-form').addEventListener('input', updateOrderEditBalance);
+    updateOrderEditBalance();
   </script>
 {% endblock %}

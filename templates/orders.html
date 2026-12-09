@@ -53,6 +53,7 @@
             <div class="text-end">
               <strong class="text-nowrap">{{ '{:,.0f}'.format(order.total_amount) }} đ</strong>
               <small class="d-block text-secondary">Đã thu {{ '{:,.0f}'.format(order.paid_amount or 0) }} đ</small>
+              <small class="d-block text-secondary">Còn phải thu {{ '{:,.0f}'.format([order.total_amount - (order.paid_amount or 0), 0]|max) }} đ</small>
             </div>
           </div>
           <div class="mt-3">
@@ -141,6 +142,7 @@
               <td class="text-end fw-semibold">
                 {{ '{:,.0f}'.format(order.total_amount) }} đ
                 <small class="d-block text-secondary fw-normal">Đã thu {{ '{:,.0f}'.format(order.paid_amount or 0) }} đ</small>
+                <small class="d-block text-secondary fw-normal">Còn phải thu {{ '{:,.0f}'.format([order.total_amount - (order.paid_amount or 0), 0]|max) }} đ</small>
               </td>
               <td class="text-center">
                 {% if order.status == 'Hoàn tất' and order.points_awarded > 0 %}
