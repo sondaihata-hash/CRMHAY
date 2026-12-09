@@ -227,20 +227,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Dependency installation failed with exit code $LASTEXITCODE."
     }
-    $sourceRevision = (& git -C $SourcePath rev-parse HEAD).Trim()
-    $sourceRevisionExit = $LASTEXITCODE
-    $deployRevision = (& git -C $DeployPath rev-parse HEAD).Trim()
-    $deployRevisionExit = $LASTEXITCODE
-    if (
-        $sourceRevisionExit -eq 0 -and
-        $deployRevisionExit -eq 0 -and
-        $sourceRevision -eq $deployRevision
-    ) {
-        Write-Output 'Deployment directory already matches the source revision.'
-    }
-    else {
-        Invoke-ProjectCopy -Source $SourcePath -Destination $DeployPath
-    }
+    Invoke-ProjectCopy -Source $SourcePath -Destination $DeployPath
     Remove-Item -LiteralPath $deploymentLockPath -Force
     $lockOwned = $false
     if (-not (Wait-ProjectReady)) {
