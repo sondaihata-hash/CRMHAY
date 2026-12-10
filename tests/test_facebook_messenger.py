@@ -237,18 +237,21 @@ def test_sales_cannot_access_admin_messenger_configuration():
         cleanup_inbox_fixture(fixture)
 
 
-def test_facebook_inbox_sync_imports_conversations_and_messages(monkeypatch):
+def test_facebook_inbox_sync_keeps_phone_less_threads_without_customer_rows(monkeypatch):
     suffix = uuid.uuid4().hex
     page_id = f'SYNC_PAGE_{suffix}'
     message_id = f'SYNC_MESSAGE_{suffix}'
+    phone_message_id = f'SYNC_PHONE_MESSAGE_{suffix}'
+    phone_facebook_id = f'SYNC_PHONE_PSID_{suffix}'
     organization_id = None
     with app.app_context():
         organization_id = default_organization_id()
     page = {'id': page_id, 'name': 'Shop Page', 'access_token': 'test-token'}
-    conversation_id = None
     customer_id = None
+    no_phone_conversation_id = f'SYNC_CONV_{suffix}'
+    phone_conversation_id = f'SYNC_PHONE_CONV_{suffix}'
     raw_conversation = {
-        'id': f'SYNC_CONV_{suffix}',
+        'id': no_phone_conversation_id,
         'participants': {'data': [
             {'id': page_id, 'name': 'Shop Page'},
             {'id': f'SYNC_PSID_{suffix}', 'name': 'Facebook User'},
@@ -260,40 +263,70 @@ def test_facebook_inbox_sync_imports_conversations_and_messages(monkeypatch):
             'created_time': '2026-01-02T03:04:05+0000',
         }]},
     }
+    phone_conversation = {
+        'id': phone_conversation_id,
+        'participants': {'data': [
+            {'id': page_id, 'name': 'Shop Page'},
+            {'id': phone_facebook_id, 'name': 'Facebook User With Phone'},
+        ]},
+        'messages': {'data': [{
+            'id': phone_message_id,
+            'from': {'id': phone_facebook_id, 'name': 'Facebook User With Phone'},
+            'message': 'Liên hệ 0912345678',
+            'created_time': '2026-01-03T03:04:05+0000',
+        }]},
+    }
 
     monkeypatch.setattr('app.get_facebook_inbox_pages', lambda: [page])
     monkeypatch.setattr(
         'app.fetch_facebook_json',
-        lambda endpoint, token, params=None: {'data': [raw_conversation]},
+        lambda endpoint, token, params=None: {
+            'data': [raw_conversation, phone_conversation],
+        },
     )
     try:
         with app.app_context():
             imported, pages = sync_facebook_inbox(organization_id)
-            conversation = FacebookInboxConversation.query.filter_by(
+            no_phone_conversation = FacebookInboxConversation.query.filter_by(
                 organization_id=organization_id,
                 page_id=page_id,
+                conversation_id=no_phone_conversation_id,
+            ).one()
+            phone_conversation = FacebookInboxConversation.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+                conversation_id=phone_conversation_id,
             ).one()
             message = FacebookInboxMessage.query.filter_by(
                 organization_id=organization_id,
                 page_id=page_id,
                 external_message_id=message_id,
             ).one()
-            assert imported == 1
+            phone_message = FacebookInboxMessage.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+                external_message_id=phone_message_id,
+            ).one()
+            assert imported == 2
             assert pages == [{'id': page_id, 'name': 'Shop Page'}]
-            assert conversation.customer.name == 'Facebook User'
-            assert conversation.last_message_text == 'Tôi cần báo giá'
+            assert no_phone_conversation.customer is None
+            assert no_phone_conversation.customer_id is None
+            assert no_phone_conversation.participant_name == 'Facebook User'
+            assert no_phone_conversation.last_message_text == 'Tôi cần báo giá'
             assert message.direction == 'incoming'
             assert message.message_text == 'Tôi cần báo giá'
-            customer_id = conversation.customer_id
-            conversation_id = conversation.id
+            assert phone_conversation.customer.phone == '0912345678'
+            assert phone_message.direction == 'incoming'
+            customer_id = phone_conversation.customer_id
     finally:
         with app.app_context():
             FacebookInboxMessage.query.filter_by(page_id=page_id).delete(
                 synchronize_session=False,
             )
-            conversation = db.session.get(FacebookInboxConversation, conversation_id)
-            if conversation:
-                db.session.delete(conversation)
+            FacebookInboxConversation.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+            ).delete(synchronize_session=False)
             db.session.query(FacebookInboxPage).filter_by(page_id=page_id).delete(
                 synchronize_session=False,
             )
@@ -462,6 +495,7 @@ def test_page_sales_assignment_updates_matching_customers_and_future_imports():
                 organization_id=fixture['organization_id'],
                 name=f'Similar Page Customer {suffix}',
                 facebook_id=imported_similar_id,
+                phone='0902222333',
                 page_name=similar_page.page_name,
                 source='facebook',
             )
@@ -509,6 +543,7 @@ def test_page_sales_assignment_updates_matching_customers_and_future_imports():
                     'conversation_id': f'TARGET_CONV_{suffix}',
                     'page_id': fixture['page_id'],
                     'page_name': target_page_name,
+                    'phone': '0913333444',
                     'message': 'Xin chào',
                 },
                 {

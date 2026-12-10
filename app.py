@@ -1895,9 +1895,10 @@ def import_facebook_messages(messages, commit=True, page_sales_assignments=None)
                 Customer.name == payload['name'], Customer.source == 'facebook',
             ).first()
 
+        if not payload['phone'] and (customer is None or not customer.phone):
+            continue
+
         if customer is None:
-            if not payload['phone'] and item.get('from_facebook_sync'):
-                continue
             customer = Customer(
                 name=payload['name'],
                 organization_id=active_organization_id(),
@@ -2375,6 +2376,10 @@ def upsert_facebook_inbox_conversation(
     if not page_id or not conversation_id:
         return None
 
+    messages = (raw_conversation.get('messages') or {}).get('data') or []
+    latest_phone, latest_phone_at = extract_latest_customer_phone(
+        messages, page_id,
+    )
     inbox_conversation = FacebookInboxConversation.query.filter_by(
         organization_id=organization_id,
         page_id=page_id,
@@ -2400,22 +2405,29 @@ def upsert_facebook_inbox_conversation(
     customer = None
     customer_created = False
     if participant_id:
-        customer = Customer.query.filter_by(
+        existing_customer = Customer.query.filter_by(
             organization_id=organization_id,
             facebook_id=participant_id,
         ).first()
+        if existing_customer and (existing_customer.phone or latest_phone):
+            customer = existing_customer
     if customer is None and inbox_conversation and inbox_conversation.customer_id:
-        customer = Customer.query.filter_by(
+        existing_customer = Customer.query.filter_by(
             id=inbox_conversation.customer_id,
             organization_id=organization_id,
         ).first()
+        if existing_customer and (existing_customer.phone or latest_phone):
+            customer = existing_customer
     previous_profile = None
-    if customer is None and participant_id:
+    if customer is None and participant_id and latest_phone:
         customer = Customer(
             organization_id=organization_id,
             name=participant_name or 'Khách hàng Facebook',
             facebook_id=participant_id,
             conversation_id=conversation_id,
+            phone=latest_phone,
+            phone_source_page_id=page_id,
+            phone_source_at=latest_phone_at,
             page_name=page_name,
             source='facebook',
             assigned_user_id=page_sales_assignments.get(page_id),
@@ -2471,14 +2483,10 @@ def upsert_facebook_inbox_conversation(
         inbox_conversation.participant_name = participant_name or (
             customer.name if customer else inbox_conversation.participant_name
         )
-        inbox_conversation.customer_id = customer.id if customer else inbox_conversation.customer_id
+        inbox_conversation.customer_id = customer.id if customer else None
     if mark_unread:
         inbox_conversation.is_unread = True
 
-    messages = (raw_conversation.get('messages') or {}).get('data') or []
-    latest_phone, latest_phone_at = extract_latest_customer_phone(
-        messages, page_id,
-    )
     if customer and latest_phone:
         update_customer_facebook_phone_source(
             customer,

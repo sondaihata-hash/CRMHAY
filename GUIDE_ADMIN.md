@@ -123,6 +123,8 @@
 3. Nhập các số hotline (mỗi dòng 1 số)
 4. Bấm "Lưu"
 5. CRM sẽ tự động loại khách có số hotline khi import Facebook
+6. Hội thoại Facebook vẫn được lưu trong Hộp thư; hồ sơ khách hàng chỉ được tạo
+   khi đồng bộ tìm thấy số điện thoại của khách.
 
 ### Kết nối Zalo (nếu có)
 - Thiết lập Zalo OA token (nếu muốn tích hợp OA)

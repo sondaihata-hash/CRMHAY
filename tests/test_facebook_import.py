@@ -197,6 +197,21 @@ def test_facebook_import_without_phone_preserves_existing_customer_phone():
         db.session.commit()
 
 
+def test_facebook_import_does_not_create_customer_without_phone():
+    from app import Customer, db, import_facebook_messages
+
+    facebook_id = f'NO_PHONE_{uuid.uuid4().hex}'
+    with app.app_context():
+        imported, updated = import_facebook_messages([{
+            'name': 'Facebook User Without Phone',
+            'facebook_id': facebook_id,
+            'message': 'Xin chào, tôi cần tư vấn.',
+        }])
+
+        assert (imported, updated) == (0, 0)
+        assert Customer.query.filter_by(facebook_id=facebook_id).first() is None
+
+
 def test_extract_location_from_message():
     text = "Mình ở quận 7, thành phố Hồ Chí Minh, cần tư vấn gói dịch vụ"
     location = extract_location(text)
@@ -516,8 +531,8 @@ def test_import_does_not_merge_different_fb_users_with_same_name():
     from app import db, Customer, import_facebook_messages
 
     messages = [
-        {"name": "Nguyễn Văn A", "facebook_id": "FB_001", "message": "Xin chào", "message_date": "2026-08-01T10:00:00+0000", "page_name": "Shop"},
-        {"name": "Nguyễn Văn A", "facebook_id": "FB_002", "message": "Tôi cần mua", "message_date": "2026-08-02T10:00:00+0000", "page_name": "Shop"},
+        {"name": "Nguyễn Văn A", "facebook_id": "FB_001", "phone": "0911111111", "message": "Xin chào", "message_date": "2026-08-01T10:00:00+0000", "page_name": "Shop"},
+        {"name": "Nguyễn Văn A", "facebook_id": "FB_002", "phone": "0922222222", "message": "Tôi cần mua", "message_date": "2026-08-02T10:00:00+0000", "page_name": "Shop"},
     ]
 
     with app.app_context():
@@ -636,8 +651,8 @@ def test_import_dedup_by_conversation_id():
     from app import db, Customer, import_facebook_messages
 
     messages = [
-        {"name": "User A", "facebook_id": "U1", "conversation_id": "CONV_X", "message": "Hi", "message_date": "2026-08-14T10:00:00+0000", "page_name": "Shop"},
-        {"name": "User A Updated", "facebook_id": "U1", "conversation_id": "CONV_X", "message": "Bye", "message_date": "2026-08-14T11:00:00+0000", "page_name": "Shop"},
+        {"name": "User A", "facebook_id": "U1", "phone": "0911111111", "conversation_id": "CONV_X", "message": "Hi", "message_date": "2026-08-14T10:00:00+0000", "page_name": "Shop"},
+        {"name": "User A Updated", "facebook_id": "U1", "phone": "0911111111", "conversation_id": "CONV_X", "message": "Bye", "message_date": "2026-08-14T11:00:00+0000", "page_name": "Shop"},
     ]
 
     with app.app_context():
