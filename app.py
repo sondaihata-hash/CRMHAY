@@ -39,6 +39,7 @@ except ImportError:  # Allows local development before optional worker deps inst
     Celery = None
 import ast
 import csv
+import difflib
 import io
 import json
 import hashlib
@@ -4939,6 +4940,34 @@ def match_commission_cost_rows(order_items, cost_rows):
     return matches
 
 
+def suggest_commission_cost_row_indexes(item, cost_rows):
+    item_code = normalize_commission_header(item.product_code or '')
+    item_name = normalize_commission_header(item.product_name or '')
+    suggestions = []
+    for row_index, row in enumerate(cost_rows):
+        row_code = normalize_commission_header(row.get('product_code') or '')
+        row_name = normalize_commission_header(row.get('product_name') or '')
+        if item_code and row_code:
+            if item_code != row_code:
+                continue
+            score = 2.0
+        else:
+            score = difflib.SequenceMatcher(None, item_name, row_name).ratio()
+            if score < 0.2:
+                continue
+        unit_matches = bool(
+            normalize_commission_unit(item.unit or '')
+            and normalize_commission_unit(row.get('unit') or '')
+            and normalize_commission_unit(item.unit or '')
+            == normalize_commission_unit(row.get('unit') or '')
+        )
+        suggestions.append((not unit_matches, -score, row_index))
+    return [
+        row_index
+        for _, _, row_index in sorted(suggestions)[:3]
+    ]
+
+
 def commission_order_items_fingerprint(order):
     item_data = [
         [
@@ -6038,31 +6067,42 @@ def upload_order_commission_cost_image(order_id):
     if current_user().role != 'admin' and order.sales_user_id != current_user().id:
         return 'Không tìm thấy đơn hàng.', 404
 
-    if request.form.get('apply_costs') == '1':
-        serializer = URLSafeTimedSerializer(
-            app.config['SECRET_KEY'],
-            salt='commission-cost-review',
-        )
+    serializer = URLSafeTimedSerializer(
+        app.config['SECRET_KEY'],
+        salt='commission-cost-review',
+    )
+
+    def load_review_token(expected_stage):
         try:
-            review = serializer.loads(
+            review_data = serializer.loads(
                 request.form.get('review_token') or '',
                 max_age=1800,
             )
         except BadSignature:
-            flash('Kết quả đối chiếu đã hết hạn hoặc không hợp lệ. Hãy tải ảnh lên lại.', 'warning')
-            return redirect(url_for('order_document', order_id=order.id))
+            return None
+        if (
+            not isinstance(review_data, dict)
+            or review_data.get('stage') != expected_stage
+            or review_data.get('order_id') != order.id
+            or review_data.get('organization_id') != order.organization_id
+            or review_data.get('user_id') != current_user().id
+            or review_data.get('items_fingerprint') != commission_order_items_fingerprint(order)
+        ):
+            return None
+        return review_data
 
-        costs = review.get('costs') if isinstance(review, dict) else None
+    if request.form.get('apply_costs') == '1':
+        review = load_review_token('apply')
+        costs = review.get('costs') if review else None
+        cost_units = review.get('cost_units') if review else None
         expected_item_ids = {str(item.id) for item in order.items}
         if (
             not isinstance(costs, dict)
             or set(costs) != expected_item_ids
-            or review.get('order_id') != order.id
-            or review.get('organization_id') != order.organization_id
-            or review.get('user_id') != current_user().id
-            or review.get('items_fingerprint') != commission_order_items_fingerprint(order)
+            or not isinstance(cost_units, dict)
+            or set(cost_units) != expected_item_ids
         ):
-            flash('Đơn hàng đã thay đổi hoặc kết quả ghép không còn hợp lệ. Hãy tải ảnh lên lại.', 'warning')
+            flash('Kết quả đối chiếu đã hết hạn hoặc không hợp lệ. Hãy tải ảnh lên lại.', 'warning')
             return redirect(url_for('order_document', order_id=order.id))
 
         updates = []
@@ -6070,15 +6110,21 @@ def upload_order_commission_cost_image(order_id):
             try:
                 cost_price = float(costs[str(item.id)])
             except (TypeError, ValueError):
-                flash('Kết quả OCR có giá vốn không hợp lệ. Hãy tải ảnh lên lại.', 'danger')
+                flash('Có giá vốn không hợp lệ. Hãy tải ảnh lên lại.', 'danger')
                 return redirect(url_for('order_document', order_id=order.id))
-            if not math.isfinite(cost_price) or cost_price < 0:
-                flash('Kết quả OCR có giá vốn không hợp lệ. Hãy tải ảnh lên lại.', 'danger')
+            if (
+                not math.isfinite(cost_price)
+                or cost_price < 0
+                or not isinstance(cost_units[str(item.id)], str)
+                or normalize_commission_unit(cost_units[str(item.id)])
+                != normalize_commission_unit(item.unit or '')
+            ):
+                flash('Đơn vị hoặc giá vốn đã thay đổi. Hãy tải ảnh lên lại.', 'danger')
                 return redirect(url_for('order_document', order_id=order.id))
             updates.append((item, cost_price))
 
         if not updates:
-            flash('Chưa có dòng sản phẩm nào được ghép tự động.', 'warning')
+            flash('Đơn hàng chưa có dòng sản phẩm để cập nhật.', 'warning')
             return redirect(url_for('order_document', order_id=order.id))
         for item, cost_price in updates:
             item.cost_price_snapshot = cost_price
@@ -6086,7 +6132,7 @@ def upload_order_commission_cost_image(order_id):
             'commission.cost_image_apply',
             'Order',
             order.id,
-            {'updated_items': len(updates), 'source': 'ocr'},
+            {'updated_items': len(updates), 'source': 'ocr_review_and_manual_input'},
         )
         db.session.commit()
         flash(
@@ -6095,6 +6141,202 @@ def upload_order_commission_cost_image(order_id):
             'success',
         )
         return redirect(url_for('order_document', order_id=order.id))
+
+    selection_token = None
+    cost_rows = None
+    if request.form.get('preview_costs') == '1':
+        review = load_review_token('select')
+        cost_rows = review.get('cost_rows') if review else None
+        if (
+            not isinstance(cost_rows, list)
+            or not cost_rows
+            or any(
+                not isinstance(row, dict)
+                or not isinstance(row.get('product_name'), str)
+                or not isinstance(row.get('unit'), str)
+                or not isinstance(row.get('cost_price'), (int, float))
+                or not math.isfinite(row['cost_price'])
+                or row['cost_price'] < 0
+                for row in cost_rows
+            )
+        ):
+            flash('Kết quả đối chiếu đã hết hạn hoặc không hợp lệ. Hãy tải ảnh lên lại.', 'warning')
+            return redirect(url_for('order_document', order_id=order.id))
+        selection_token = request.form.get('review_token')
+        discount_amount = review.get('discount_amount', 0)
+        vat_label = review.get('vat_label', '')
+        matches = match_commission_cost_rows(order.items, cost_rows)
+        form_values = {}
+        selected_costs = {}
+        selected_units = {}
+        selected_indexes = {}
+        errors = {}
+        for item in order.items:
+            item_key = str(item.id)
+            selected_index = (request.form.get(f'cost_row_{item_key}') or '').strip()
+            manual_value = (request.form.get(f'manual_cost_{item_key}') or '').strip()
+            form_values[item.id] = {
+                'selected_row_index': selected_index,
+                'manual_cost': manual_value,
+            }
+            chosen_row = None
+            if selected_index:
+                try:
+                    row_index = int(selected_index)
+                    if row_index < 0 or row_index >= len(cost_rows):
+                        raise ValueError
+                    chosen_row = cost_rows[row_index]
+                    selected_indexes.setdefault(row_index, []).append(item.id)
+                except ValueError:
+                    errors[item.id] = 'Dòng ảnh đã chọn không hợp lệ.'
+                    continue
+
+            if manual_value:
+                if not normalize_commission_unit(item.unit or ''):
+                    errors[item.id] = 'Sản phẩm trong đơn chưa có ĐVT để nhập giá vốn.'
+                    continue
+                try:
+                    selected_costs[item.id] = parse_vnd_amount(
+                        manual_value,
+                        f'Giá vốn của {item.product_name}',
+                    )
+                except ValueError as error:
+                    errors[item.id] = str(error)
+                    continue
+                selected_units[item.id] = item.unit or ''
+            elif chosen_row is None:
+                errors[item.id] = 'Chọn một dòng từ ảnh hoặc nhập giá vốn theo ĐVT của đơn.'
+            elif (
+                not normalize_commission_unit(item.unit or '')
+                or normalize_commission_unit(item.unit or '')
+                != normalize_commission_unit(chosen_row.get('unit') or '')
+            ):
+                errors[item.id] = 'ĐVT ảnh khác ĐVT đơn; hãy nhập giá vốn theo ĐVT của đơn.'
+            else:
+                selected_costs[item.id] = chosen_row['cost_price']
+                selected_units[item.id] = item.unit or ''
+
+        for row_item_ids in selected_indexes.values():
+            if len(row_item_ids) > 1:
+                for item_id in row_item_ids:
+                    errors[item_id] = (
+                        'Một dòng ảnh không thể dùng cho nhiều sản phẩm trong đơn. '
+                        'Hãy bỏ chọn dòng ảnh ở sản phẩm bị trùng hoặc chọn dòng khác.'
+                    )
+
+        item_reviews = []
+        for item in order.items:
+            matched_row = matches.get(item.id)
+            form_value = form_values[item.id]
+            row_index = None
+            if form_value['selected_row_index']:
+                try:
+                    row_index = int(form_value['selected_row_index'])
+                except ValueError:
+                    pass
+            selected_row = (
+                cost_rows[row_index]
+                if row_index is not None and 0 <= row_index < len(cost_rows)
+                else None
+            )
+            item_reviews.append({
+                'item': item,
+                'matched_row': matched_row,
+                'selected_row': selected_row,
+                'selected_row_index': form_value['selected_row_index'],
+                'manual_cost': form_value['manual_cost'],
+                'resolved_cost': selected_costs.get(item.id),
+                'unit_match': bool(
+                    selected_row
+                    and normalize_commission_unit(item.unit or '')
+                    and normalize_commission_unit(item.unit or '')
+                    == normalize_commission_unit(selected_row.get('unit') or '')
+                ),
+                'suggestion_indexes': suggest_commission_cost_row_indexes(item, cost_rows),
+                'option_unit_matches': [
+                    bool(
+                        normalize_commission_unit(item.unit or '')
+                        and normalize_commission_unit(item.unit or '')
+                        == normalize_commission_unit(row.get('unit') or '')
+                    )
+                    for row in cost_rows
+                ],
+                'error': errors.get(item.id),
+            })
+
+        if errors:
+            matched_costs = {
+                item.id: row['cost_price']
+                for item in order.items
+                if (row := matches.get(item.id))
+            }
+            matched_units = {
+                item.id: row['unit']
+                for item in order.items
+                if (row := matches.get(item.id))
+            }
+            commission_breakdown = calculate_order_commission_breakdown(
+                order,
+                cost_price_overrides=matched_costs,
+                cost_price_units=matched_units,
+            )
+            return render_template(
+                'commission_cost_review.html',
+                order=order,
+                item_reviews=item_reviews,
+                commission_breakdown=commission_breakdown,
+                review_stage='select',
+                review_token=selection_token,
+                cost_rows=cost_rows,
+                discount_amount=discount_amount,
+                vat_label=vat_label,
+                form_error='Hãy sửa các dòng được đánh dấu trước khi xem trước.',
+            )
+
+        cost_overrides = {
+            item.id: selected_costs[item.id]
+            for item in order.items
+        }
+        cost_units = {
+            item.id: selected_units[item.id]
+            for item in order.items
+        }
+        commission_breakdown = calculate_order_commission_breakdown(
+            order,
+            cost_price_overrides=cost_overrides,
+            cost_price_units=cost_units,
+        )
+        apply_token = serializer.dumps({
+            'stage': 'apply',
+            'order_id': order.id,
+            'organization_id': order.organization_id,
+            'user_id': current_user().id,
+            'items_fingerprint': commission_order_items_fingerprint(order),
+            'costs': {
+                str(item_id): float(cost)
+                for item_id, cost in selected_costs.items()
+            },
+            'cost_units': {
+                str(item_id): unit
+                for item_id, unit in selected_units.items()
+            },
+        })
+        for review_item in item_reviews:
+            review_item['resolved_cost'] = selected_costs[review_item['item'].id]
+            review_item['resolved_unit'] = selected_units[review_item['item'].id]
+            review_item['error'] = None
+        return render_template(
+            'commission_cost_review.html',
+            order=order,
+            item_reviews=item_reviews,
+            commission_breakdown=commission_breakdown,
+            review_stage='confirm',
+            review_token=apply_token,
+            cost_rows=cost_rows,
+            discount_amount=discount_amount,
+            vat_label=vat_label,
+            form_error=None,
+        )
 
     image_file = request.files.get('cost_image')
     if image_file is None:
@@ -6130,9 +6372,24 @@ def upload_order_commission_cost_image(order_id):
     item_reviews = []
     for item in order.items:
         matched_row = matches.get(item.id)
+        matched_row_index = next(
+            (
+                row_index for row_index, row in enumerate(ocr_result['rows'])
+                if row is matched_row
+            ),
+            None,
+        )
         item_reviews.append({
             'item': item,
             'matched_row': matched_row,
+            'selected_row': matched_row,
+            'selected_row_index': (
+                '' if matched_row_index is None else str(matched_row_index)
+            ),
+            'manual_cost': '',
+            'resolved_cost': (
+                matched_row['cost_price'] if matched_row else None
+            ),
             'unit_match': bool(
                 matched_row
                 and normalize_commission_unit(item.unit or '')
@@ -6140,37 +6397,41 @@ def upload_order_commission_cost_image(order_id):
                 and normalize_commission_unit(item.unit or '')
                 == normalize_commission_unit(matched_row['unit'] or '')
             ),
+            'suggestion_indexes': suggest_commission_cost_row_indexes(
+                item,
+                ocr_result['rows'],
+            ),
+            'option_unit_matches': [
+                bool(
+                    normalize_commission_unit(item.unit or '')
+                    and normalize_commission_unit(item.unit or '')
+                    == normalize_commission_unit(row.get('unit') or '')
+                )
+                for row in ocr_result['rows']
+            ],
+            'error': None,
         })
-    can_confirm = bool(item_reviews) and all(
-        review['matched_row'] and review['unit_match']
-        for review in item_reviews
-    )
-    review_token = None
-    if can_confirm:
-        serializer = URLSafeTimedSerializer(
-            app.config['SECRET_KEY'],
-            salt='commission-cost-review',
-        )
-        review_token = serializer.dumps({
-            'order_id': order.id,
-            'organization_id': order.organization_id,
-            'user_id': current_user().id,
-            'items_fingerprint': commission_order_items_fingerprint(order),
-            'costs': {
-                str(review['item'].id): float(review['matched_row']['cost_price'])
-                for review in item_reviews
-            },
-        })
+    review_token = serializer.dumps({
+        'stage': 'select',
+        'order_id': order.id,
+        'organization_id': order.organization_id,
+        'user_id': current_user().id,
+        'items_fingerprint': commission_order_items_fingerprint(order),
+        'cost_rows': ocr_result['rows'],
+        'discount_amount': ocr_result['discount_amount'],
+        'vat_label': ocr_result['vat_label'],
+    })
     return render_template(
         'commission_cost_review.html',
         order=order,
         item_reviews=item_reviews,
         commission_breakdown=commission_breakdown,
-        can_confirm=can_confirm,
+        review_stage='select',
         review_token=review_token,
         cost_rows=ocr_result['rows'],
         discount_amount=ocr_result['discount_amount'],
         vat_label=ocr_result['vat_label'],
+        form_error=None,
     )
 
 

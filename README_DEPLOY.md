@@ -383,9 +383,10 @@ Khi muốn đổi domain mới (VD: crmhay.vn):
 
 Khi đọc ảnh giá vốn, CRM chỉ tự ghép nếu có đúng một dòng trùng mã sản phẩm (nếu
 cả hai bên có mã), hoặc trùng chính xác tên sản phẩm khi thiếu mã, và ĐVT/quy cách
-đầy đủ trùng khớp. Không tự quy đổi kg/lít/thùng hay các cỡ đóng gói. Dòng mơ hồ
-hoặc sai ĐVT không được áp dụng tự động; cần sửa dữ liệu đơn/bảng giá hoặc cung
-cấp giá vốn đúng đơn vị trước khi tính.
+đầy đủ trùng khớp. Không tự quy đổi kg/lít/thùng hay các cỡ đóng gói. Dòng khớp
+chính xác được chọn sẵn; dòng chưa khớp có gợi ý để người dùng chọn thủ công.
+Nếu ĐVT ảnh khác ĐVT đơn, cần nhập giá vốn đúng theo ĐVT của đơn. CRM hiển thị
+bảng tính hoa hồng để kiểm tra trước khi xác nhận và lưu snapshot.
 Đơn hàng đã lưu snapshot giá vốn vẫn giữ nguyên để bảo toàn lịch sử; hãy kiểm tra
 và cập nhật thủ công các đơn cũ nếu trước đây đã dùng chung giá cho các quy cách
 đóng gói khác nhau.
