@@ -38,9 +38,22 @@ def test_cost_sheet_parser_handles_vietnamese_headers_units_and_grouping():
     assert imported['employees'] == {'0707866676'}
     assert imported['prices'] == {
         ('0707866676', 'I431', 'lon'): 223441,
-        ('0707866676', 'I431', 'thùng'): 931000,
+        ('0707866676', 'I431', 'thung'): 931000,
     }
     assert imported['blank_cost_rows'] == 1
+
+
+def test_cost_sheet_parser_preserves_package_size_as_part_of_unit():
+    imported = parse_commission_sheet_csv(
+        'Nhân viên,Mã sản phẩm,ĐVT,Giá vốn\n'
+        '0707866676,I431,lon 5 kg,100\n'
+        '0707866676,I431,lon 25kg,200\n'
+    )
+
+    assert imported['prices'] == {
+        ('0707866676', 'I431', 'lon 5kg'): 100,
+        ('0707866676', 'I431', 'lon 25kg'): 200,
+    }
 
 
 def test_cost_sheet_parser_rejects_incomplete_or_ambiguous_data():
@@ -105,25 +118,25 @@ def test_commission_requires_completed_fully_paid_order_and_all_costs():
     }
 
 
-def test_cost_image_matching_handles_name_variants_and_reports_unit_mismatch():
+def test_cost_image_matching_requires_unique_exact_identity_and_full_unit():
     order_items = [
         SimpleNamespace(
             id=1,
             product_code='HGM 251.241',
-            product_name='Sơn đá hạt',
-            unit='thùng',
+            product_name='Sơn đá hạt tự nhiên',
+            unit='Thùng 25kg',
         ),
         SimpleNamespace(
             id=2,
             product_code='HGS 251.142',
             product_name='Sơn đá hạt',
-            unit='thùng',
+            unit='thùng 25 kg',
         ),
         SimpleNamespace(
             id=3,
             product_code='primer',
             product_name='sơn lót gai theo màu HGM 251.241',
-            unit='lít',
+            unit='LÍT',
         ),
         SimpleNamespace(
             id=4,
@@ -131,18 +144,24 @@ def test_cost_image_matching_handles_name_variants_and_reports_unit_mismatch():
             product_name='sơn lót gai theo màu HGM 251.142',
             unit='lít',
         ),
+        SimpleNamespace(
+            id=5,
+            product_code='',
+            product_name='Keo phủ siêu bóng',
+            unit='Lon 5kg',
+        ),
     ]
     cost_rows = [
         {
-            'product_code': '',
+            'product_code': 'HGM-251.241',
             'product_name': 'Sơn đá IHATA HGM 251.241',
             'unit': 'Thùng 25kg',
             'cost_price': 1029000,
         },
         {
-            'product_code': '',
-            'product_name': 'Sơn đá IHATA HGM 251.142',
-            'unit': 'Thùng 25kg',
+            'product_code': 'HGS-251.142',
+            'product_name': 'Sơn đá IHATA HGS 251.142',
+            'unit': 'Thùng 25 kg',
             'cost_price': 1029000,
         },
         {
@@ -157,14 +176,48 @@ def test_cost_image_matching_handles_name_variants_and_reports_unit_mismatch():
             'unit': 'kg',
             'cost_price': 66150,
         },
+        {
+            'product_code': '',
+            'product_name': 'Keo phủ siêu bóng',
+            'unit': 'Lon 25kg',
+            'cost_price': 120000,
+        },
     ]
 
     matches = match_commission_cost_rows(order_items, cost_rows)
 
     assert matches[1] == cost_rows[0]
     assert matches[2] == cost_rows[1]
-    assert matches[3] == cost_rows[2]
-    assert matches[4] == cost_rows[3]
+    assert matches[3] is None
+    assert matches[4] is None
+    assert matches[5] is None
+
+
+def test_cost_image_matching_rejects_duplicate_and_ambiguous_rows():
+    order_items = [
+        SimpleNamespace(
+            id=1,
+            product_code='SKU-1',
+            product_name='Sơn đá',
+            unit='Lon 5kg',
+        ),
+        SimpleNamespace(
+            id=2,
+            product_code='SKU-1',
+            product_name='Sơn đá khác',
+            unit='Lon 5 kg',
+        ),
+    ]
+    cost_rows = [{
+        'product_code': 'SKU-1',
+        'product_name': 'Sơn đá IHATA',
+        'unit': 'Lon 5kg',
+        'cost_price': 100000,
+    }]
+
+    matches = match_commission_cost_rows(order_items, cost_rows)
+
+    assert matches == {1: None, 2: None}
 
 
 def test_order_document_displays_calculated_commission():
@@ -249,7 +302,7 @@ def test_cost_image_review_applies_confirmed_price_and_recalculates(monkeypatch)
         customer_id, order_id = customer.id, order.id
         item_id = order.items[0].id
 
-    monkeypatch.setattr(crm, 'read_commission_cost_image', lambda _image: {
+    ocr_result = {
         'rows': [{
             'product_code': '',
             'product_name': 'Sơn đá IHATA HGM 251.241',
@@ -262,10 +315,36 @@ def test_cost_image_review_applies_confirmed_price_and_recalculates(monkeypatch)
         }],
         'discount_amount': 0,
         'vat_label': 'Thuế GTGT 8%',
-    })
+    }
+    monkeypatch.setattr(crm, 'read_commission_cost_image', lambda _image: ocr_result)
     client = login_admin(app.test_client())
     try:
         token = csrf_token(client, f'/orders/{order_id}')
+        mismatched_unit_result = {
+            **ocr_result,
+            'rows': [{**ocr_result['rows'][0], 'unit': 'kg'}],
+        }
+        monkeypatch.setattr(
+            crm,
+            'read_commission_cost_image',
+            lambda _image: mismatched_unit_result,
+        )
+        mismatch_review = client.post(
+            f'/orders/{order_id}/commission-cost-image',
+            data={
+                '_csrf_token': token,
+                'cost_image': (io.BytesIO(b'image bytes'), 'cost.png'),
+            },
+            content_type='multipart/form-data',
+        )
+        assert mismatch_review.status_code == 200
+        mismatch_html = mismatch_review.get_data(as_text=True)
+        assert 'name="review_token"' not in mismatch_html
+        assert 'disabled>Xác nhận giá vốn và tính hoa hồng</button>' in mismatch_html
+        with app.app_context():
+            assert db.session.get(OrderItem, item_id).cost_price_snapshot is None
+
+        monkeypatch.setattr(crm, 'read_commission_cost_image', lambda _image: ocr_result)
         review = client.post(
             f'/orders/{order_id}/commission-cost-image',
             data={
@@ -380,7 +459,7 @@ def test_sheet_sync_maps_employee_and_backfills_only_missing_snapshots(monkeypat
         order.items.append(OrderItem(
             product_code='I431',
             product_name='Sơn đá IHATA',
-            unit='lon',
+            unit='lon 5kg',
             quantity=1,
             unit_price=300000,
         ))
@@ -393,7 +472,8 @@ def test_sheet_sync_maps_employee_and_backfills_only_missing_snapshots(monkeypat
 
     csv_text = (
         'Nhân viên,Mã sản phẩm,Tên sản phẩm,ĐVT,Giá vốn\n'
-        f'{employee_code},I431,Sơn đá IHATA,lon,223.441\n'
+        f'{employee_code},I431,Sơn đá IHATA,lon 5kg,223.441\n'
+        f'{employee_code},I431,Sơn đá IHATA,lon 25kg,931.000\n'
     )
     monkeypatch.setattr(crm, 'fetch_commission_sheet_csv', lambda *_: csv_text)
     token = csrf_token(client, '/settings')
@@ -417,7 +497,7 @@ def test_sheet_sync_maps_employee_and_backfills_only_missing_snapshots(monkeypat
             '_csrf_token': token,
             'product_code': 'I431',
             'product_name': 'Sơn đá IHATA',
-            'unit': 'lon',
+            'unit': 'lon 5 kg',
             'quantity': '1',
             'unit_price': '300000',
             'discount_amount': '0',
@@ -449,7 +529,7 @@ def test_sheet_sync_maps_employee_and_backfills_only_missing_snapshots(monkeypat
         assert SalesProductCost.query.filter_by(
             organization_id=admin_org_id,
             employee_code=employee_code,
-        ).count() == 1
+        ).count() == 2
 
     response = client.post(
         f'/orders/{created_order_id}/payment',

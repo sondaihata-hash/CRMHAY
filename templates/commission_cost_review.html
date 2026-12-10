@@ -4,7 +4,7 @@
     <div>
       <p class="kpi-label mb-2">Đọc ảnh giá vốn</p>
       <h1 class="page-title">{{ order.code }}</h1>
-      <p class="text-secondary mt-2 mb-0">Hệ thống tự đối chiếu từng dòng. Bạn chỉ cần xác nhận hoặc hủy.</p>
+      <p class="text-secondary mt-2 mb-0">Chỉ tự ghép khi mã/tên hàng và đơn vị tính khớp duy nhất. Dòng mơ hồ hoặc khác đơn vị sẽ không được áp dụng tự động.</p>
     </div>
     <a class="btn secondary-btn" href="{{ url_for('order_document', order_id=order.id) }}">Quay lại đơn hàng</a>
   </div>
@@ -62,10 +62,10 @@
                   {{ review.matched_row.product_name }}
                   <small class="d-block {% if review.unit_match %}text-success{% else %}text-warning{% endif %}">
                     ĐVT ảnh: {{ review.matched_row.unit or 'không đọc được' }}.
-                    {% if review.unit_match %}Tên và ĐVT đã khớp.{% else %}ĐVT khác với đơn; hãy kiểm tra kỹ trước khi xác nhận.{% endif %}
+                    {% if review.unit_match %}Mã/tên và quy cách ĐVT đã khớp.{% else %}ĐVT hoặc quy cách khác với đơn; không thể xác nhận tự động.{% endif %}
                   </small>
                 {% else %}
-                  <span class="text-danger">Chưa tìm được dòng duy nhất trong ảnh.</span>
+                  <span class="text-danger">Không tìm được dòng duy nhất có mã/tên hàng và đơn vị tính khớp chính xác.</span>
                   {% if review.item.cost_price_snapshot is not none %}
                     <small class="d-block text-secondary">Giá vốn đang lưu: {{ '{:,.0f}'.format(review.item.cost_price_snapshot) }} đ; không thay đổi nếu hủy.</small>
                   {% endif %}
@@ -88,9 +88,7 @@
   </section>
 
   {% if not can_confirm %}
-    <div class="alert alert-warning">Chưa thể xác nhận vì còn dòng chưa ghép chắc chắn. Hãy hủy, kiểm tra lại sản phẩm trong đơn hoặc tải ảnh rõ hơn.</div>
-  {% elif unit_mismatch_count %}
-    <div class="alert alert-warning">{{ unit_mismatch_count }} dòng có đơn vị tính khác giữa đơn và ảnh. Giá vẫn được tự ghép theo tên sản phẩm; vui lòng kiểm tra đơn vị trước khi xác nhận.</div>
+    <div class="alert alert-warning">Chưa thể xác nhận vì còn dòng chưa khớp duy nhất cả mã/tên và đơn vị tính. Kiểm tra đơn vị/quy cách và ảnh; không dùng giá vốn khác đơn vị để tính hoa hồng.</div>
   {% else %}
     <div class="alert alert-success">Tất cả dòng đã được đối chiếu tự động theo tên sản phẩm và đơn vị tính.</div>
   {% endif %}

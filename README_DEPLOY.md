@@ -375,10 +375,20 @@ Khi muốn đổi domain mới (VD: crmhay.vn):
 2. Đăng nhập CRM bằng Admin → **Cài đặt** → nhập link trang tính `GiaVon` có `gid`
    → **Lưu link bảng giá** → **Đồng bộ giá vốn ngay**.
 3. Ghép mã ở cột **Nhân viên** của Sheet với tài khoản Sales trong cùng trang Cài
-   đặt. Giá được đối chiếu theo mã nhân viên + mã sản phẩm + ĐVT.
+   đặt. Giá được đối chiếu theo mã nhân viên + mã sản phẩm + ĐVT đầy đủ, bao
+   gồm quy cách đóng gói (ví dụ `lon 5kg` khác `lon 25kg`).
 4. Khi tạo đơn, CRM lưu Sales phụ trách, số tiền đã thu và chụp giá vốn từng dòng.
    Nếu bảng giá thay đổi, đơn đã có snapshot không bị tính lại. Dùng báo cáo hoa
    hồng để theo dõi; Admin có thể nhập số đã thu cho đơn cũ tại phần chi tiết.
+
+Khi đọc ảnh giá vốn, CRM chỉ tự ghép nếu có đúng một dòng trùng mã sản phẩm (nếu
+cả hai bên có mã), hoặc trùng chính xác tên sản phẩm khi thiếu mã, và ĐVT/quy cách
+đầy đủ trùng khớp. Không tự quy đổi kg/lít/thùng hay các cỡ đóng gói. Dòng mơ hồ
+hoặc sai ĐVT không được áp dụng tự động; cần sửa dữ liệu đơn/bảng giá hoặc cung
+cấp giá vốn đúng đơn vị trước khi tính.
+Đơn hàng đã lưu snapshot giá vốn vẫn giữ nguyên để bảo toàn lịch sử; hãy kiểm tra
+và cập nhật thủ công các đơn cũ nếu trước đây đã dùng chung giá cho các quy cách
+đóng gói khác nhau.
 
 Hoa hồng tự động chỉ tính khi đơn ở trạng thái **Hoàn tất**, tiền đã thu bằng hoặc
 lớn hơn tổng thanh toán, đã ghép được Sales và mọi dòng hàng có giá vốn. CRM phân

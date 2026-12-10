@@ -1,5 +1,6 @@
+from collections import defaultdict
 from functools import wraps
-from difflib import SequenceMatcher
+
 import importlib.util
 import pkgutil
 import secrets
@@ -4234,12 +4235,9 @@ def normalize_commission_unit(value):
     normalized = ''.join(char for char in normalized if not unicodedata.combining(char))
     normalized = normalized.replace('đ', 'd')
     normalized = re.sub(r'\s+', ' ', normalized).strip()
-    if re.match(r'^(lon|can|hop)(?:\s|$)', normalized):
-        return 'lon'
-    if re.match(r'^(thung|case)(?:\s|$)', normalized):
-        return 'thùng'
-    if normalized in {'l', 'lit', 'litre', 'liter'}:
-        return 'lít'
+    normalized = re.sub(r'(?<=\d)\s+(?=[a-z])', '', normalized)
+    if normalized in {'l', 'lit', 'litre', 'litres', 'liter', 'liters'}:
+        return 'lit'
     if normalized in {'kilogram', 'kilograms'}:
         return 'kg'
     return normalized
@@ -4908,82 +4906,36 @@ def read_commission_cost_image(image_file):
 
 
 def match_commission_cost_rows(order_items, cost_rows):
-    candidates_by_item = {}
-    for item in order_items:
-        item_code_tokens = set(filter(
-            None,
-            normalize_commission_header(item.product_code or '').split('_'),
-        ))
-        item_name = normalize_commission_header(item.product_name or '')
-        item_tokens = set(item_name.split('_')) | item_code_tokens
-        item_match_text = ' '.join(sorted(item_tokens))
-        item_unit = normalize_commission_unit(item.unit or '')
-        candidates = []
-        for row_index, row in enumerate(cost_rows):
-            row_code = set(filter(
-                None,
-                normalize_commission_header(row['product_code'] or '').split('_'),
-            ))
-            row_name = normalize_commission_header(row['product_name'] or '')
-            row_tokens = set(row_name.split('_')) | row_code
-            row_match_text = ' '.join(sorted(row_tokens))
-            row_unit = normalize_commission_unit(row['unit'] or '')
-            code_match = bool(
-                item_code_tokens and item_code_tokens.issubset(row_tokens)
-            )
-            token_similarity = (
-                len(item_tokens & row_tokens)
-                / max(len(item_tokens), len(row_tokens), 1)
-            )
-            text_similarity = SequenceMatcher(
-                None,
-                item_match_text,
-                row_match_text,
-            ).ratio()
-            score = min(
-                1.0,
-                0.75 * token_similarity
-                + 0.25 * text_similarity
-                + (0.05 if code_match else 0),
-            )
-            if score >= 0.62:
-                candidates.append({
-                    'row_index': row_index,
-                    'row': row,
-                    'score': score,
-                    'unit_match': bool(item_unit and row_unit and item_unit == row_unit),
-                })
-
-        exact_unit_candidates = [
-            candidate for candidate in candidates if candidate['unit_match']
-        ]
-        if exact_unit_candidates:
-            candidates = exact_unit_candidates
-        candidates.sort(key=lambda candidate: candidate['score'], reverse=True)
-        if (
-            candidates
-            and (
-                len(candidates) == 1
-                or candidates[0]['score'] - candidates[1]['score'] >= 0.08
-            )
-        ):
-            candidates_by_item[item.id] = candidates[0]
-
-    item_candidates_by_row = {}
-    for item_id, candidate in candidates_by_item.items():
-        item_candidates_by_row.setdefault(candidate['row_index'], []).append(
-            (item_id, candidate)
-        )
-
     matches = {item.id: None for item in order_items}
-    for row_candidates in item_candidates_by_row.values():
-        row_candidates.sort(key=lambda pair: pair[1]['score'], reverse=True)
-        if (
-            len(row_candidates) == 1
-            or row_candidates[0][1]['score'] - row_candidates[1][1]['score'] >= 0.08
-        ):
-            item_id, candidate = row_candidates[0]
-            matches[item_id] = candidate['row']
+    candidate_rows_by_item = defaultdict(list)
+    candidate_items_by_row = defaultdict(list)
+    for item in order_items:
+        item_code = normalize_commission_header(item.product_code or '')
+        item_name = normalize_commission_header(item.product_name or '')
+        item_unit = normalize_commission_unit(item.unit or '')
+        if not item_unit or (not item_code and not item_name):
+            continue
+        for row_index, row in enumerate(cost_rows):
+            row_code = normalize_commission_header(row.get('product_code') or '')
+            row_name = normalize_commission_header(row.get('product_name') or '')
+            row_unit = normalize_commission_unit(row.get('unit') or '')
+            if not row_unit or item_unit != row_unit:
+                continue
+            if item_code and row_code:
+                identity_matches = item_code == row_code
+            else:
+                identity_matches = bool(item_name and row_name and item_name == row_name)
+            if identity_matches:
+                candidate_rows_by_item[item.id].append(row_index)
+                candidate_items_by_row[row_index].append(item.id)
+
+    for item in order_items:
+        row_indexes = candidate_rows_by_item.get(item.id, [])
+        if len(row_indexes) != 1:
+            continue
+        row_index = row_indexes[0]
+        if len(candidate_items_by_row[row_index]) == 1:
+            matches[item.id] = cost_rows[row_index]
     return matches
 
 
@@ -6178,18 +6130,20 @@ def upload_order_commission_cost_image(order_id):
     item_reviews = []
     for item in order.items:
         matched_row = matches.get(item.id)
-        item_unit = normalize_commission_unit(item.unit or '')
-        matched_unit = (
-            normalize_commission_unit(matched_row['unit'] or '')
-            if matched_row else ''
-        )
         item_reviews.append({
             'item': item,
             'matched_row': matched_row,
-            'unit_match': bool(item_unit and matched_unit and item_unit == matched_unit),
+            'unit_match': bool(
+                matched_row
+                and normalize_commission_unit(item.unit or '')
+                and normalize_commission_unit(matched_row['unit'] or '')
+                and normalize_commission_unit(item.unit or '')
+                == normalize_commission_unit(matched_row['unit'] or '')
+            ),
         })
     can_confirm = bool(item_reviews) and all(
-        review['matched_row'] for review in item_reviews
+        review['matched_row'] and review['unit_match']
+        for review in item_reviews
     )
     review_token = None
     if can_confirm:
@@ -6213,10 +6167,6 @@ def upload_order_commission_cost_image(order_id):
         item_reviews=item_reviews,
         commission_breakdown=commission_breakdown,
         can_confirm=can_confirm,
-        unit_mismatch_count=sum(
-            not review['unit_match']
-            for review in item_reviews if review['matched_row']
-        ),
         review_token=review_token,
         cost_rows=ocr_result['rows'],
         discount_amount=ocr_result['discount_amount'],
