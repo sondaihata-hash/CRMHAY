@@ -343,6 +343,7 @@ def test_cost_image_review_applies_confirmed_price_and_recalculates(monkeypatch)
         assert f'name="cost_row_{item_id}"' in mismatch_html
         assert f'name="manual_cost_{item_id}"' in mismatch_html
         assert 'data-unit-match="false"' in mismatch_html
+        assert 'Chọn dòng ảnh khớp ĐVT hoặc nhập giá vốn theo ĐVT đơn.' in mismatch_html
         assert 'Xem trước giá vốn và hoa hồng' in mismatch_html
         with app.app_context():
             assert db.session.get(OrderItem, item_id).cost_price_snapshot is None

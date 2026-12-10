@@ -126,7 +126,18 @@
                       type="number" min="0" step="1" inputmode="numeric"
                       name="manual_cost_{{ review.item.id }}" value="{{ review.manual_cost }}"
                       aria-label="Giá vốn theo ĐVT đơn cho {{ review.item.product_name }}"
-                      placeholder="Nhập nếu cần" data-manual-price>
+                      placeholder="{% if review.manual_cost %}Đã nhập{% elif review.selected_row and not review.unit_match %}Bắt buộc · ĐVT đơn{% elif review.selected_row %}Tùy chọn ghi đè{% else %}Chọn ảnh hoặc nhập{% endif %}"
+                      data-unit-present="{{ 'true' if review.item.unit else 'false' }}"
+                      data-manual-price>
+                    <small class="d-block text-danger mt-1" data-row-requirement aria-live="polite">
+                      {% if review.error %}
+                        {{ review.error }}
+                      {% elif not review.manual_cost and review.selected_row and not review.unit_match %}
+                        ĐVT ảnh khác ĐVT đơn. Nhập giá vốn theo ĐVT đơn để tiếp tục.
+                      {% elif not review.manual_cost and not review.selected_row %}
+                        Chọn dòng ảnh khớp ĐVT hoặc nhập giá vốn theo ĐVT đơn.
+                      {% endif %}
+                    </small>
                   {% else %}
                     <span class="fw-semibold">{{ '{:,.0f}'.format(review.resolved_cost) }} đ</span>
                   {% endif %}
@@ -233,17 +244,37 @@
       (() => {
         const selectors = Array.from(document.querySelectorAll('[data-row-selector]'));
         const manualInputs = Array.from(document.querySelectorAll('[data-manual-price]'));
+        const requirements = Array.from(document.querySelectorAll('[data-row-requirement]'));
         const button = document.querySelector('[data-preview-button]');
         if (!button) return;
         const updateButton = () => {
-          const allValid = selectors.length > 0 && selectors.every((selector, index) => {
+          let validRows = 0;
+          selectors.forEach((selector, index) => {
             const manualValue = (manualInputs[index].value || '').trim();
             const selectedOption = selector.selectedOptions[0];
-            return manualValue !== '' || (
-              selector.value !== '' && selectedOption.dataset.unitMatch === 'true'
-            );
+            const manualValid = manualValue !== '' &&
+              manualInputs[index].dataset.unitPresent === 'true';
+            const selectedValid = selector.value !== '' &&
+              selectedOption.dataset.unitMatch === 'true';
+            const rowValid = manualValid || selectedValid;
+            if (rowValid) validRows += 1;
+            requirements[index].textContent = rowValid
+              ? ''
+              : manualValue !== ''
+                ? 'Sản phẩm chưa có ĐVT trong đơn; hãy bổ sung ĐVT trước khi nhập giá.'
+                : selector.value !== ''
+                  ? 'ĐVT ảnh khác ĐVT đơn. Nhập giá vốn theo ĐVT đơn để tiếp tục.'
+                  : 'Chọn dòng ảnh khớp ĐVT hoặc nhập giá vốn theo ĐVT đơn.';
+            manualInputs[index].placeholder = manualValue !== ''
+              ? 'Đã nhập'
+              : selector.value !== '' && !selectedValid
+                ? 'Bắt buộc · ĐVT đơn'
+                : selectedValid
+                  ? 'Tùy chọn ghi đè'
+                  : 'Chọn ảnh hoặc nhập';
+            manualInputs[index].classList.toggle('is-invalid', !rowValid);
           });
-          button.disabled = !allValid;
+          button.disabled = selectors.length === 0 || validRows !== selectors.length;
         };
         selectors.forEach((selector) => selector.addEventListener('change', updateButton));
         manualInputs.forEach((input) => input.addEventListener('input', updateButton));
