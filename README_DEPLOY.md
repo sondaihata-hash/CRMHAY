@@ -385,8 +385,10 @@ Khi đọc ảnh giá vốn, CRM chỉ tự ghép nếu có đúng một dòng t
 cả hai bên có mã), hoặc trùng chính xác tên sản phẩm khi thiếu mã, và ĐVT/quy cách
 đầy đủ trùng khớp. Không tự quy đổi kg/lít/thùng hay các cỡ đóng gói. Dòng khớp
 chính xác được chọn sẵn; dòng chưa khớp có gợi ý để người dùng chọn thủ công.
-Nếu ĐVT ảnh khác ĐVT đơn, cần nhập giá vốn đúng theo ĐVT của đơn. CRM hiển thị
-bảng tính hoa hồng để kiểm tra trước khi xác nhận và lưu snapshot.
+Chọn một dòng ảnh sẽ tự điền giá của dòng đó; nếu không có gợi ý phù hợp, người
+dùng nhập giá thủ công theo ĐVT đơn. ĐVT ảnh khác ĐVT đơn không được tự quy đổi;
+giá đã chọn vẫn được áp dụng theo lựa chọn của người dùng và phải được kiểm tra
+trong bảng xem trước hoa hồng trước khi xác nhận lưu snapshot.
 Đơn hàng đã lưu snapshot giá vốn vẫn giữ nguyên để bảo toàn lịch sử; hãy kiểm tra
 và cập nhật thủ công các đơn cũ nếu trước đây đã dùng chung giá cho các quy cách
 đóng gói khác nhau.

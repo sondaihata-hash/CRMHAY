@@ -343,7 +343,7 @@ def test_cost_image_review_applies_confirmed_price_and_recalculates(monkeypatch)
         assert f'name="cost_row_{item_id}"' in mismatch_html
         assert f'name="manual_cost_{item_id}"' in mismatch_html
         assert 'data-unit-match="false"' in mismatch_html
-        assert 'Chọn dòng ảnh khớp ĐVT hoặc nhập giá vốn theo ĐVT đơn.' in mismatch_html
+        assert 'Chọn một gợi ý để tự điền giá, hoặc nhập giá vốn theo ĐVT đơn.' in mismatch_html
         assert 'Xem trước giá vốn và hoa hồng' in mismatch_html
         with app.app_context():
             assert db.session.get(OrderItem, item_id).cost_price_snapshot is None
@@ -443,7 +443,7 @@ def test_cost_image_review_applies_confirmed_price_and_recalculates(monkeypatch)
             db.session.commit()
 
 
-def test_cost_image_review_requires_manual_price_for_mismatched_unit(monkeypatch):
+def test_cost_image_review_uses_selected_suggestion_and_manual_fallback(monkeypatch):
     suffix = uuid.uuid4().hex[:12]
     with app.app_context():
         admin = User.query.filter_by(username='test_admin').first()
@@ -506,7 +506,7 @@ def test_cost_image_review_requires_manual_price_for_mismatched_unit(monkeypatch
             html,
         ).group(1)
 
-        missing_manual_price = client.post(
+        suggested_preview = client.post(
             f'/orders/{order_id}/commission-cost-image',
             data={
                 '_csrf_token': token,
@@ -516,38 +516,86 @@ def test_cost_image_review_requires_manual_price_for_mismatched_unit(monkeypatch
                 f'manual_cost_{item_id}': '',
             },
         )
-        assert missing_manual_price.status_code == 200
-        assert 'hãy nhập giá vốn theo ĐVT của đơn'.lower() in (
-            missing_manual_price.get_data(as_text=True).lower()
-        )
-
-        preview = client.post(
-            f'/orders/{order_id}/commission-cost-image',
-            data={
-                '_csrf_token': token,
-                'preview_costs': '1',
-                'review_token': selection_token,
-                f'cost_row_{item_id}': '0',
-                f'manual_cost_{item_id}': '123000',
-            },
-        )
-        preview_html = preview.get_data(as_text=True)
-        assert preview.status_code == 200
-        assert 'Giá đã nhập thủ công theo ĐVT đơn' in preview_html
-        assert '123,000 đ' in preview_html
-        apply_token = re.search(
+        suggested_html = suggested_preview.get_data(as_text=True)
+        assert suggested_preview.status_code == 200
+        assert '20,000 đ' in suggested_html
+        assert 'ĐVT khác ĐVT đơn; giá đã chọn được áp dụng theo ĐVT đơn, không quy đổi.' in suggested_html
+        apply_suggested_token = re.search(
             r'name="review_token" value="([^"]+)"',
-            preview_html,
+            suggested_html,
         ).group(1)
-        applied = client.post(
+        applied_suggestion = client.post(
             f'/orders/{order_id}/commission-cost-image',
             data={
                 '_csrf_token': token,
                 'apply_costs': '1',
-                'review_token': apply_token,
+                'review_token': apply_suggested_token,
             },
         )
-        assert applied.status_code == 302
+        assert applied_suggestion.status_code == 302
+        with app.app_context():
+            assert db.session.get(OrderItem, item_id).cost_price_snapshot == 20000
+
+        no_match_result = {
+            **ocr_result,
+            'rows': [{**ocr_result['rows'][0], 'product_name': 'Sản phẩm không có trong đơn'}],
+        }
+        monkeypatch.setattr(crm, 'read_commission_cost_image', lambda _image: no_match_result)
+        second_upload = client.post(
+            f'/orders/{order_id}/commission-cost-image',
+            data={
+                '_csrf_token': token,
+                'cost_image': (io.BytesIO(b'image bytes'), 'cost.png'),
+            },
+            content_type='multipart/form-data',
+        )
+        second_html = second_upload.get_data(as_text=True)
+        manual_selection_token = re.search(
+            r'name="review_token" value="([^"]+)"',
+            second_html,
+        ).group(1)
+
+        no_price_preview = client.post(
+            f'/orders/{order_id}/commission-cost-image',
+            data={
+                '_csrf_token': token,
+                'preview_costs': '1',
+                'review_token': manual_selection_token,
+                f'cost_row_{item_id}': '',
+                f'manual_cost_{item_id}': '',
+            },
+        )
+        assert 'Chọn một dòng từ ảnh hoặc nhập giá vốn theo ĐVT của đơn.' in (
+            no_price_preview.get_data(as_text=True)
+        )
+
+        manual_preview = client.post(
+            f'/orders/{order_id}/commission-cost-image',
+            data={
+                '_csrf_token': token,
+                'preview_costs': '1',
+                'review_token': manual_selection_token,
+                f'cost_row_{item_id}': '',
+                f'manual_cost_{item_id}': '123000',
+            },
+        )
+        manual_html = manual_preview.get_data(as_text=True)
+        assert manual_preview.status_code == 200
+        assert 'Giá được nhập thủ công theo ĐVT đơn' in manual_html
+        assert '123,000 đ' in manual_html
+        apply_manual_token = re.search(
+            r'name="review_token" value="([^"]+)"',
+            manual_html,
+        ).group(1)
+        applied_manual = client.post(
+            f'/orders/{order_id}/commission-cost-image',
+            data={
+                '_csrf_token': token,
+                'apply_costs': '1',
+                'review_token': apply_manual_token,
+            },
+        )
+        assert applied_manual.status_code == 302
         with app.app_context():
             saved_item = db.session.get(OrderItem, item_id)
             assert saved_item.cost_price_snapshot == 123000

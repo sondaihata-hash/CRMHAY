@@ -89,11 +89,14 @@
                 <td>{{ review.item.unit or '—' }}</td>
                 <td>
                   {% if review_stage == 'select' %}
-                    <select class="form-select form-select-sm" name="cost_row_{{ review.item.id }}" data-row-selector>
+                    <select class="form-select form-select-sm" name="cost_row_{{ review.item.id }}"
+                      data-order-unit="{{ review.item.unit or '' }}" data-row-selector>
                       <option value="" data-unit-match="false">Không chọn dòng ảnh</option>
                       {% for option_index in review.suggestion_indexes %}
                         {% set option = cost_rows[option_index] %}
                         <option value="{{ option_index }}"
+                          data-cost-price="{{ '{:.0f}'.format(option.cost_price) }}"
+                          data-row-unit="{{ option.unit or '' }}"
                           data-unit-match="{{ 'true' if review.option_unit_matches[option_index] else 'false' }}"
                           {% if review.selected_row_index == option_index|string %}selected{% endif %}>
                           Gợi ý: {{ option.product_name }}{% if option.product_code %} ({{ option.product_code }}){% endif %} · {{ option.unit or 'không rõ ĐVT' }} · {{ '{:,.0f}'.format(option.cost_price) }} đ
@@ -102,6 +105,8 @@
                       {% for option in cost_rows %}
                         {% if loop.index0 not in review.suggestion_indexes %}
                           <option value="{{ loop.index0 }}"
+                            data-cost-price="{{ '{:.0f}'.format(option.cost_price) }}"
+                            data-row-unit="{{ option.unit or '' }}"
                             data-unit-match="{{ 'true' if review.option_unit_matches[loop.index0] else 'false' }}"
                             {% if review.selected_row_index == loop.index0|string %}selected{% endif %}>
                             {{ option.product_name }}{% if option.product_code %} ({{ option.product_code }}){% endif %} · {{ option.unit or 'không rõ ĐVT' }} · {{ '{:,.0f}'.format(option.cost_price) }} đ
@@ -109,12 +114,12 @@
                         {% endif %}
                       {% endfor %}
                     </select>
-                    <small class="d-block text-secondary mt-1">Chọn dòng ảnh chỉ tự lấy giá khi ĐVT khớp. Nếu khác ĐVT, cần nhập giá vốn theo ĐVT đơn ở ô bên cạnh.</small>
+                    <small class="d-block text-secondary mt-1">Chọn một dòng ảnh sẽ tự điền giá. Nếu không có dòng phù hợp, nhập giá theo ĐVT đơn. ĐVT ảnh khác ĐVT đơn sẽ không được tự quy đổi; hãy kiểm tra giá trước khi xác nhận.</small>
                   {% elif review.selected_row %}
                     {{ review.selected_row.product_name }}
                     <small class="d-block text-secondary">
                       ĐVT ảnh: {{ review.selected_row.unit or 'không đọc được' }}.
-                      {% if review.manual_cost %}Giá đã nhập thủ công theo ĐVT đơn.{% elif review.unit_match %}ĐVT khớp.{% else %}ĐVT khác; giá đã được nhập theo ĐVT đơn.{% endif %}
+                      {% if review.unit_match %}ĐVT khớp.{% else %}ĐVT khác ĐVT đơn; giá đã chọn được áp dụng theo ĐVT đơn, không quy đổi.{% endif %}
                     </small>
                   {% else %}
                     <span class="text-secondary">Giá được nhập thủ công theo ĐVT đơn</span>
@@ -126,16 +131,16 @@
                       type="number" min="0" step="1" inputmode="numeric"
                       name="manual_cost_{{ review.item.id }}" value="{{ review.manual_cost }}"
                       aria-label="Giá vốn theo ĐVT đơn cho {{ review.item.product_name }}"
-                      placeholder="{% if review.manual_cost %}Đã nhập{% elif review.selected_row and not review.unit_match %}Bắt buộc · ĐVT đơn{% elif review.selected_row %}Tùy chọn ghi đè{% else %}Chọn ảnh hoặc nhập{% endif %}"
+                      placeholder="{% if review.manual_cost %}Đã nhập{% elif review.selected_row %}Tự điền từ ảnh{% else %}Chọn ảnh hoặc nhập{% endif %}"
                       data-unit-present="{{ 'true' if review.item.unit else 'false' }}"
                       data-manual-price>
                     <small class="d-block text-danger mt-1" data-row-requirement aria-live="polite">
                       {% if review.error %}
                         {{ review.error }}
                       {% elif not review.manual_cost and review.selected_row and not review.unit_match %}
-                        ĐVT ảnh khác ĐVT đơn. Nhập giá vốn theo ĐVT đơn để tiếp tục.
+                        Giá từ ảnh sẽ được dùng theo ĐVT đơn; ĐVT ảnh {{ review.selected_row.unit or 'không rõ' }} không được tự quy đổi.
                       {% elif not review.manual_cost and not review.selected_row %}
-                        Chọn dòng ảnh khớp ĐVT hoặc nhập giá vốn theo ĐVT đơn.
+                        Chọn một gợi ý để tự điền giá, hoặc nhập giá vốn theo ĐVT đơn.
                       {% endif %}
                     </small>
                   {% else %}
@@ -150,7 +155,7 @@
     </section>
 
     {% if review_stage == 'select' %}
-      <div class="alert alert-info">Các gợi ý chỉ để tham khảo, không tự động áp giá. Hệ thống chỉ lưu sau khi bạn xem trước và xác nhận.</div>
+      <div class="alert alert-info">Chọn gợi ý để tự điền giá từ ảnh; dòng không có gợi ý có thể nhập thủ công. Xem trước và kiểm tra hoa hồng trước khi xác nhận lưu.</div>
     {% else %}
       <div class="alert alert-success">Giá vốn và hoa hồng dưới đây đã được tính theo lựa chọn của bạn. Chỉ xác nhận nếu các dòng đều chính xác.</div>
     {% endif %}
@@ -247,6 +252,16 @@
         const requirements = Array.from(document.querySelectorAll('[data-row-requirement]'));
         const button = document.querySelector('[data-preview-button]');
         if (!button) return;
+        const fillFromSelectedRow = (selector, input) => {
+          const option = selector.selectedOptions[0];
+          if (selector.value !== '') {
+            input.value = option.dataset.costPrice;
+            input.dataset.priceSource = 'image';
+          } else if (input.dataset.priceSource === 'image') {
+            input.value = '';
+            input.dataset.priceSource = '';
+          }
+        };
         const updateButton = () => {
           let validRows = 0;
           selectors.forEach((selector, index) => {
@@ -255,29 +270,43 @@
             const manualValid = manualValue !== '' &&
               manualInputs[index].dataset.unitPresent === 'true';
             const selectedValid = selector.value !== '' &&
-              selectedOption.dataset.unitMatch === 'true';
+              selectedOption.dataset.costPrice !== undefined;
             const rowValid = manualValid || selectedValid;
             if (rowValid) validRows += 1;
             requirements[index].textContent = rowValid
               ? ''
               : manualValue !== ''
                 ? 'Sản phẩm chưa có ĐVT trong đơn; hãy bổ sung ĐVT trước khi nhập giá.'
-                : selector.value !== ''
-                  ? 'ĐVT ảnh khác ĐVT đơn. Nhập giá vốn theo ĐVT đơn để tiếp tục.'
-                  : 'Chọn dòng ảnh khớp ĐVT hoặc nhập giá vốn theo ĐVT đơn.';
-            manualInputs[index].placeholder = manualValue !== ''
-              ? 'Đã nhập'
-              : selector.value !== '' && !selectedValid
-                ? 'Bắt buộc · ĐVT đơn'
-                : selectedValid
-                  ? 'Tùy chọn ghi đè'
-                  : 'Chọn ảnh hoặc nhập';
+                : 'Chọn một gợi ý để tự điền giá, hoặc nhập giá vốn theo ĐVT đơn.';
+            if (selector.value !== '' && !selectedValid) {
+              requirements[index].textContent = 'Dòng ảnh không có giá hợp lệ; hãy nhập giá theo ĐVT đơn.';
+            } else if (selector.value !== '' && selectedOption.dataset.unitMatch !== 'true') {
+              requirements[index].textContent =
+                `Đã điền giá ${selectedOption.dataset.rowUnit || 'không rõ ĐVT'} từ ảnh. ` +
+                `ĐVT đơn là ${selector.dataset.orderUnit || 'không rõ'}; không tự quy đổi, hãy kiểm tra trước khi xác nhận.`;
+            }
+            manualInputs[index].placeholder = selector.value !== ''
+              ? 'Tự điền từ ảnh'
+              : manualValue !== ''
+                ? 'Giá đã nhập thủ công'
+                : 'Chọn ảnh hoặc nhập';
             manualInputs[index].classList.toggle('is-invalid', !rowValid);
           });
           button.disabled = selectors.length === 0 || validRows !== selectors.length;
         };
-        selectors.forEach((selector) => selector.addEventListener('change', updateButton));
-        manualInputs.forEach((input) => input.addEventListener('input', updateButton));
+        selectors.forEach((selector, index) => {
+          if (selector.value !== '' && !manualInputs[index].value.trim()) {
+            fillFromSelectedRow(selector, manualInputs[index]);
+          }
+          selector.addEventListener('change', () => {
+            fillFromSelectedRow(selector, manualInputs[index]);
+            updateButton();
+          });
+        });
+        manualInputs.forEach((input) => input.addEventListener('input', () => {
+          input.dataset.priceSource = 'manual';
+          updateButton();
+        }));
         updateButton();
       })();
     </script>

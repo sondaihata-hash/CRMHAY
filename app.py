@@ -6206,12 +6206,6 @@ def upload_order_commission_cost_image(order_id):
                 selected_units[item.id] = item.unit or ''
             elif chosen_row is None:
                 errors[item.id] = 'Chọn một dòng từ ảnh hoặc nhập giá vốn theo ĐVT của đơn.'
-            elif (
-                not normalize_commission_unit(item.unit or '')
-                or normalize_commission_unit(item.unit or '')
-                != normalize_commission_unit(chosen_row.get('unit') or '')
-            ):
-                errors[item.id] = 'ĐVT ảnh khác ĐVT đơn; hãy nhập giá vốn theo ĐVT của đơn.'
             else:
                 selected_costs[item.id] = chosen_row['cost_price']
                 selected_units[item.id] = item.unit or ''
