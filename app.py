@@ -2628,6 +2628,9 @@ def sync_facebook_inbox(organization_id, requested_page_id=None):
             raise ValueError('Page không nằm trong danh sách Page được kết nối.')
 
     imported = 0
+    _, conversation_limit = get_facebook_sync_limits()
+    api_call_limit = get_facebook_api_call_limit()
+    page_api_call_limit = max(1, api_call_limit // max(len(pages), 1))
     page_sales_assignments = get_facebook_page_sales_assignments(organization_id)
     for page in pages:
         page_id = str(page.get('id') or '')
@@ -2649,7 +2652,13 @@ def sync_facebook_inbox(organization_id, requested_page_id=None):
 
         next_url = None
         rounds = 0
-        while rounds < MAX_PAGE_PAGINATION_ROUNDS:
+        page_api_calls = 0
+        page_conversations = 0
+        while (
+            rounds < MAX_CONVERSATION_PAGES
+            and page_api_calls < page_api_call_limit
+            and page_conversations < conversation_limit
+        ):
             rounds += 1
             params = None if next_url else {
                 'fields': (
@@ -2663,15 +2672,46 @@ def sync_facebook_inbox(organization_id, requested_page_id=None):
                 page.get('access_token') or get_facebook_token(),
                 params,
             )
+            page_api_calls += 1
             for raw_conversation in payload.get('data') or []:
+                if page_conversations >= conversation_limit:
+                    break
+                page_conversations += 1
+                message_payload = raw_conversation.get('messages') or {}
+                messages = list(message_payload.get('data') or [])
+                message_next_url = (message_payload.get('paging') or {}).get('next')
+                while message_next_url and page_api_calls < page_api_call_limit:
+                    message_page = fetch_facebook_json(
+                        message_next_url,
+                        page.get('access_token') or get_facebook_token(),
+                    )
+                    page_api_calls += 1
+                    messages.extend(message_page.get('data') or [])
+                    message_next_url = (
+                        (message_page.get('paging') or {}).get('next')
+                    )
+                if message_next_url:
+                    logger.warning(
+                        'Message history limit reached for Page %s conversation %s.',
+                        page_id, raw_conversation.get('id'),
+                    )
+                raw_conversation['messages'] = {
+                    **message_payload,
+                    'data': messages,
+                }
                 if upsert_facebook_inbox_conversation(
                     organization_id, page, raw_conversation,
                     page_sales_assignments=page_sales_assignments,
                 ):
                     imported += 1
             next_url = (payload.get('paging') or {}).get('next')
-            if not next_url:
+            if not next_url or page_api_calls >= page_api_call_limit:
                 break
+        if next_url and page_api_calls >= page_api_call_limit:
+            logger.warning(
+                'Conversation history limit reached for Facebook Page %s.',
+                page_id,
+            )
 
     db.session.commit()
     return imported, [

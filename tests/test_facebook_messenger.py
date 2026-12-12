@@ -347,6 +347,10 @@ def test_facebook_inbox_sync_links_same_phone_across_pages_without_duplicate_cus
     conversation_ids = [f'SHOP_CONV_A_{suffix}', f'SHOP_CONV_B_{suffix}']
     message_ids = [f'SHOP_MESSAGE_A_{suffix}', f'SHOP_MESSAGE_B_{suffix}']
     participant_ids = [f'SHOP_PSID_A_{suffix}', f'SHOP_PSID_B_{suffix}']
+    history_urls = {
+        page_id: f'https://graph.facebook.test/{page_id}/older-messages'
+        for page_id in page_ids
+    }
     customer_id = None
     with app.app_context():
         organization_id = default_organization_id()
@@ -372,15 +376,32 @@ def test_facebook_inbox_sync_links_same_phone_across_pages_without_duplicate_cus
                 {'id': page_ids[index], 'name': f'Shop {index + 1}'},
                 {'id': participant_ids[index], 'name': f'Facebook name {index + 1}'},
             ]},
-            'messages': {'data': [{
-                'id': message_ids[index],
+            'messages': {
+                'data': [{
+                    'id': message_ids[index],
+                    'from': {
+                        'id': participant_ids[index],
+                        'name': f'Facebook name {index + 1}',
+                    },
+                    'message': f'Tin mới từ page {index + 1}',
+                    'created_time': f'2026-03-0{index + 1}T03:04:05+0000',
+                }],
+                'paging': {'next': history_urls[page_ids[index]]},
+            },
+        }
+        for index in range(2)
+    }
+    older_messages = {
+        history_urls[page_ids[index]]: {
+            'data': [{
+                'id': f'OLD_{message_ids[index]}',
                 'from': {
                     'id': participant_ids[index],
                     'name': f'Facebook name {index + 1}',
                 },
-                'message': f'Liên hệ {phone_in_message}, tôi nhắn từ page {index + 1}',
+                'message': f'Liên hệ {phone_in_message} từ page {index + 1}',
                 'created_time': f'2026-02-0{index + 1}T03:04:05+0000',
-            }]},
+            }],
         }
         for index in range(2)
     }
@@ -388,9 +409,11 @@ def test_facebook_inbox_sync_links_same_phone_across_pages_without_duplicate_cus
     monkeypatch.setattr('app.get_facebook_inbox_pages', lambda: pages)
     monkeypatch.setattr(
         'app.fetch_facebook_json',
-        lambda endpoint, token, params=None: {
-            'data': [conversations[endpoint.split('/')[0]]],
-        },
+        lambda endpoint, token, params=None: (
+            older_messages[endpoint]
+            if endpoint in older_messages
+            else {'data': [conversations[endpoint.split('/')[0]]]}
+        ),
     )
     try:
         with app.app_context():
@@ -422,9 +445,11 @@ def test_facebook_inbox_sync_links_same_phone_across_pages_without_duplicate_cus
             assert {conversation.participant_id for conversation in saved_conversations} == set(
                 participant_ids,
             )
-            assert len(saved_messages) == 2
+            assert len(saved_messages) == 4
             assert {message.page_id for message in saved_messages} == set(page_ids)
-            assert all(phone_in_message in message.message_text for message in saved_messages)
+            assert sum(
+                phone_in_message in message.message_text for message in saved_messages
+            ) == 2
     finally:
         with app.app_context():
             FacebookInboxMessage.query.filter(
