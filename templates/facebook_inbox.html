@@ -52,7 +52,7 @@
     <select id="inbox-page" class="form-select form-select-sm" aria-label="Chọn Facebook Page" style="max-width:220px">
       <option value="">Tất cả Page</option>
     </select>
-    {% if is_admin %}<button id="inbox-sync" class="btn btn-sm primary-btn" type="button">Đồng bộ hộp thư</button>{% endif %}
+    <span class="small text-muted">Tự động đồng bộ</span>
   </div>
 </div>
 <div id="inbox-alert" class="alert alert-warning py-2 d-none" role="status"></div>
@@ -436,25 +436,6 @@
     }
   });
   document.getElementById('inbox-back').addEventListener('click', () => layout.classList.remove('show-thread'));
-  const syncButton = document.getElementById('inbox-sync');
-  if (syncButton) syncButton.addEventListener('click', async () => {
-    syncButton.disabled = true;
-    syncButton.textContent = 'Đang đồng bộ…';
-    try {
-      clearError();
-      await requestJson('/api/messenger/sync', {
-        method: 'POST',
-        body: JSON.stringify({}),
-      });
-      await loadPages();
-      await refreshInbox();
-    } catch (error) {
-      showError(error.message);
-    } finally {
-      syncButton.disabled = false;
-      syncButton.textContent = 'Đồng bộ hộp thư';
-    }
-  });
 
   loadPages().then(refreshInbox).catch((error) => showError(error.message));
   window.setInterval(refreshInbox, 12000);

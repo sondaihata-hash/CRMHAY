@@ -128,6 +128,8 @@
    workspace, CRM dùng lại hồ sơ hiện có thay vì tạo hồ sơ trùng.
 7. Mỗi Page giữ hội thoại và lịch sử tin nhắn riêng; đồng bộ nhiều Page vẫn lưu
    đầy đủ nội dung vào Hộp thư, kể cả khi các Page cùng nhận tin từ một khách.
+8. Hộp thư tự đồng bộ khi máy chủ khởi động và định kỳ mỗi 3 giờ; tin nhắn mới
+   được cập nhật tức thời qua webhook Facebook. Không cần bấm nút đồng bộ.
 
 ### Kết nối Zalo (nếu có)
 - Thiết lập Zalo OA token (nếu muốn tích hợp OA)

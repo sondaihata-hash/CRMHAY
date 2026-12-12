@@ -119,6 +119,8 @@ def test_messages_route_opens_inbox_and_adds_navigation_link():
     html = response.get_data(as_text=True)
     assert 'Facebook Messenger' in html
     assert 'messengerUnreadBadge' in html
+    assert 'Tự động đồng bộ' in html
+    assert 'inbox-sync' not in html
     navigation = html.split(
         '<ul class="navbar-nav me-auto mb-2 mb-lg-0">', 1,
     )[1].split('</ul>', 1)[0]
@@ -407,10 +409,11 @@ def test_facebook_inbox_sync_links_same_phone_across_pages_without_duplicate_cus
     }
 
     monkeypatch.setattr('app.get_facebook_inbox_pages', lambda: pages)
+    history_fetches = []
     monkeypatch.setattr(
         'app.fetch_facebook_json',
         lambda endpoint, token, params=None: (
-            older_messages[endpoint]
+            history_fetches.append(endpoint) or older_messages[endpoint]
             if endpoint in older_messages
             else {'data': [conversations[endpoint.split('/')[0]]]}
         ),
@@ -450,6 +453,16 @@ def test_facebook_inbox_sync_links_same_phone_across_pages_without_duplicate_cus
             assert sum(
                 phone_in_message in message.message_text for message in saved_messages
             ) == 2
+            assert {conversation.history_synced for conversation in saved_conversations} == {
+                True,
+            }
+
+            sync_facebook_inbox(organization_id)
+            assert len(history_fetches) == 2
+            assert FacebookInboxMessage.query.filter(
+                FacebookInboxMessage.organization_id == organization_id,
+                FacebookInboxMessage.page_id.in_(page_ids),
+            ).count() == 4
     finally:
         with app.app_context():
             FacebookInboxMessage.query.filter(
@@ -796,6 +809,24 @@ def test_facebook_inbox_page_assignment_migration_adds_legacy_column():
         assert 'assigned_user_id' in columns
     finally:
         engine.dispose()
+
+
+def test_facebook_inbox_conversation_history_migration_adds_legacy_column():
+    from app import ensure_facebook_inbox_conversation_history_column
+
+    engine = create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.execute(text(
+            'CREATE TABLE facebook_inbox_conversation (id INTEGER PRIMARY KEY)'
+        ))
+
+    ensure_facebook_inbox_conversation_history_column(engine)
+
+    columns = {
+        column['name']
+        for column in inspect(engine).get_columns('facebook_inbox_conversation')
+    }
+    assert 'history_synced' in columns
 
 
 def test_facebook_send_uses_server_token_and_persists_only_after_success(monkeypatch):

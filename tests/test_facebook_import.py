@@ -49,6 +49,19 @@ def test_customer_column_migration_uses_postgres_timestamp(monkeypatch):
     )
 
 
+def test_scheduled_messenger_sync_runs_for_default_organization(monkeypatch):
+    import app as app_module
+
+    sync = mock.Mock(return_value=(4, [{'id': 'PAGE_1'}, {'id': 'PAGE_2'}]))
+    monkeypatch.setattr(app_module, 'default_organization_id', lambda: 23)
+    monkeypatch.setattr(app_module, 'get_facebook_token', lambda: 'test-token')
+    monkeypatch.setattr(app_module, 'sync_facebook_inbox', sync)
+
+    app_module.run_scheduled_facebook_inbox_sync()
+
+    sync.assert_called_once_with(23)
+
+
 def test_dashboard_route_exposes_crm_summary():
     from app import Customer, Order
 

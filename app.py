@@ -339,6 +339,7 @@ class FacebookInboxConversation(db.Model):
     status = db.Column(db.String(20), nullable=False, default='open', index=True)
     is_unread = db.Column(db.Boolean, nullable=False, default=False, index=True)
     labels = db.Column(db.Text, nullable=False, default='[]')
+    history_synced = db.Column(db.Boolean, nullable=False, default=False)
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
     customer = db.relationship('Customer')
 
@@ -1024,6 +1025,24 @@ def ensure_facebook_inbox_page_assignment_columns(engine=None):
             connection.execute(text(
                 'ALTER TABLE facebook_inbox_page '
                 'ADD COLUMN assigned_user_id INTEGER REFERENCES "user"(id)'
+            ))
+
+
+def ensure_facebook_inbox_conversation_history_column(engine=None):
+    engine = engine or db.engine
+    inspector = inspect(engine)
+    if 'facebook_inbox_conversation' not in inspector.get_table_names():
+        return
+
+    columns = {
+        column['name']
+        for column in inspector.get_columns('facebook_inbox_conversation')
+    }
+    if 'history_synced' not in columns:
+        with engine.begin() as connection:
+            connection.execute(text(
+                'ALTER TABLE facebook_inbox_conversation '
+                'ADD COLUMN history_synced BOOLEAN NOT NULL DEFAULT FALSE'
             ))
 
 
@@ -2680,7 +2699,33 @@ def sync_facebook_inbox(organization_id, requested_page_id=None):
                 message_payload = raw_conversation.get('messages') or {}
                 messages = list(message_payload.get('data') or [])
                 message_next_url = (message_payload.get('paging') or {}).get('next')
-                while message_next_url and page_api_calls < page_api_call_limit:
+                conversation_id = str(raw_conversation.get('id') or '')
+                saved_conversation = FacebookInboxConversation.query.filter_by(
+                    organization_id=organization_id,
+                    page_id=page_id,
+                    conversation_id=conversation_id,
+                ).first()
+                participant_id = next((
+                    str(participant.get('id') or '')
+                    for participant in (
+                        (raw_conversation.get('participants') or {}).get('data') or []
+                    )
+                    if str(participant.get('id') or '') != page_id
+                ), '')
+                if saved_conversation is None and participant_id:
+                    saved_conversation = FacebookInboxConversation.query.filter_by(
+                        organization_id=organization_id,
+                        page_id=page_id,
+                        participant_id=participant_id,
+                    ).first()
+                history_complete = bool(
+                    saved_conversation and saved_conversation.history_synced
+                )
+                while (
+                    message_next_url
+                    and not history_complete
+                    and page_api_calls < page_api_call_limit
+                ):
                     message_page = fetch_facebook_json(
                         message_next_url,
                         page.get('access_token') or get_facebook_token(),
@@ -2690,19 +2735,24 @@ def sync_facebook_inbox(organization_id, requested_page_id=None):
                     message_next_url = (
                         (message_page.get('paging') or {}).get('next')
                     )
-                if message_next_url:
+                if message_next_url and not history_complete:
                     logger.warning(
                         'Message history limit reached for Page %s conversation %s.',
-                        page_id, raw_conversation.get('id'),
+                        page_id, conversation_id,
                     )
+                else:
+                    history_complete = True
                 raw_conversation['messages'] = {
                     **message_payload,
                     'data': messages,
                 }
-                if upsert_facebook_inbox_conversation(
+                saved_conversation = upsert_facebook_inbox_conversation(
                     organization_id, page, raw_conversation,
                     page_sales_assignments=page_sales_assignments,
-                ):
+                )
+                if saved_conversation and history_complete:
+                    saved_conversation.history_synced = True
+                if saved_conversation:
                     imported += 1
             next_url = (payload.get('paging') or {}).get('next')
             if not next_url or page_api_calls >= page_api_call_limit:
@@ -3185,6 +3235,7 @@ def init_db():
         db.create_all()
         ensure_facebook_page_sync_state_columns()
         ensure_facebook_inbox_page_assignment_columns()
+        ensure_facebook_inbox_conversation_history_column()
         ensure_organization_columns()
         ensure_user_columns()
         ensure_customer_columns()
@@ -8198,11 +8249,31 @@ def run_scheduled_facebook_sync():
     _run_facebook_sync(job_id)
 
 
+def run_scheduled_facebook_inbox_sync():
+    with app.app_context():
+        organization_id = default_organization_id()
+        if not get_facebook_token():
+            logger.warning(
+                'Scheduled Messenger inbox sync skipped: no Facebook token configured.',
+            )
+            return
+        imported, pages = sync_facebook_inbox(organization_id)
+        logger.info(
+            'Scheduled Messenger inbox sync completed: %d conversations across %d Pages.',
+            imported, len(pages),
+        )
+
+
 _local_facebook_scheduler_lock = threading.Lock()
 _local_facebook_scheduler_started = False
 
 
 def _local_facebook_scheduler_loop():
+    try:
+        run_scheduled_facebook_inbox_sync()
+    except Exception:
+        logger.exception('Initial Messenger inbox sync could not start.')
+
     while True:
         next_run = next_local_facebook_sync_time()
         delay = max((next_run - datetime.now()).total_seconds(), 0)
@@ -8210,8 +8281,9 @@ def _local_facebook_scheduler_loop():
         time.sleep(delay)
         try:
             run_scheduled_facebook_sync()
+            run_scheduled_facebook_inbox_sync()
         except Exception:
-            logger.exception('Scheduled Facebook sync could not start.')
+            logger.exception('Scheduled Facebook or Messenger sync could not start.')
 
 
 def start_local_facebook_scheduler():
