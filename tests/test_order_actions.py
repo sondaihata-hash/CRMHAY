@@ -223,10 +223,21 @@ def test_order_actions_edit_recreate_production_and_delete():
         detail = client.get(f'/orders/{order_id}')
         assert detail.status_code == 200
         detail_html = detail.get_data(as_text=True)
+        assert f'/orders/{order_id}/delivery-slip' in detail_html
+        assert 'In phiếu giao hàng' in detail_html
         assert f'/orders/{order_id}/edit' in detail_html
         assert f'/orders/{order_id}/recreate' in detail_html
         assert f'/orders/{order_id}/production' in detail_html
         assert f'/orders/{order_id}/delete' in detail_html
+
+        delivery_slip = client.get(f'/orders/{order_id}/delivery-slip')
+        assert delivery_slip.status_code == 200
+        delivery_html = delivery_slip.get_data(as_text=True)
+        assert 'PHIẾU GIAO HÀNG' in delivery_html
+        assert order_code in delivery_html
+        assert customer_name in delivery_html
+        assert 'Sensitive delivery address' in delivery_html
+        assert 'Cần thu khi giao' in delivery_html
 
         edit_page = client.get(f'/orders/{order_id}/edit')
         edit_html = edit_page.get_data(as_text=True)

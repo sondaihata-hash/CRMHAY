@@ -3,6 +3,7 @@
   <div class="toolbar mb-3">
     <a class="btn success-btn" href="{{ url_for('export_order_pdf', order_id=order.id) }}">Tải PDF</a>
     <button class="btn btn-outline-primary" id="copy-order-image" type="button">Sao chép ảnh đơn hàng</button>
+    <a class="btn btn-primary" href="{{ url_for('order_delivery_slip', order_id=order.id) }}" target="_blank" rel="noopener noreferrer">In phiếu giao hàng</a>
     <button class="btn secondary-btn" type="button" onclick="window.print()">In</button>
     <a class="btn btn-outline-secondary" href="{{ url_for('edit_order', order_id=order.id) }}">Sửa đơn</a>
     <a class="btn btn-outline-secondary" href="{{ url_for('recreate_order', order_id=order.id) }}">Tạo lại đơn</a>

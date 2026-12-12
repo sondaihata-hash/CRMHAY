@@ -6069,6 +6069,16 @@ def order_document(order_id):
     )
 
 
+@app.route('/orders/<int:order_id>/delivery-slip')
+def order_delivery_slip(order_id):
+    order = get_visible_order(order_id)
+    return render_template(
+        'order_delivery_slip.html',
+        order=order,
+        order_company_profile=get_order_company_profile(active_organization_id()),
+    )
+
+
 @app.route('/orders/<int:order_id>/commission-cost-image', methods=['POST'])
 def upload_order_commission_cost_image(order_id):
     order = get_visible_order(order_id)
