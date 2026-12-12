@@ -444,7 +444,7 @@
       clearError();
       await requestJson('/api/messenger/sync', {
         method: 'POST',
-        body: JSON.stringify({page_id: pageSelect.value}),
+        body: JSON.stringify({}),
       });
       await loadPages();
       await refreshInbox();

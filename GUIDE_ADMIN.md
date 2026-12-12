@@ -124,7 +124,10 @@
 4. Bấm "Lưu"
 5. CRM sẽ tự động loại khách có số hotline khi import Facebook
 6. Hội thoại Facebook vẫn được lưu trong Hộp thư; hồ sơ khách hàng chỉ được tạo
-   khi đồng bộ tìm thấy số điện thoại của khách.
+   khi đồng bộ tìm thấy số điện thoại của khách. Nếu số đó đã có hồ sơ trong
+   workspace, CRM dùng lại hồ sơ hiện có thay vì tạo hồ sơ trùng.
+7. Mỗi Page giữ hội thoại và lịch sử tin nhắn riêng; đồng bộ nhiều Page vẫn lưu
+   đầy đủ nội dung vào Hộp thư, kể cả khi các Page cùng nhận tin từ một khách.
 
 ### Kết nối Zalo (nếu có)
 - Thiết lập Zalo OA token (nếu muốn tích hợp OA)

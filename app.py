@@ -1862,6 +1862,24 @@ def update_customer_facebook_phone_source(
     return True
 
 
+def find_facebook_customer_by_phone(organization_id, phone, page_id=None):
+    _, phone_variants = normalize_order_phone(phone)
+    if not phone_variants:
+        return None
+    customers = Customer.query.filter(
+        Customer.organization_id == organization_id,
+        normalized_customer_phone_expression().in_(phone_variants),
+    ).order_by(Customer.id).all()
+    if page_id:
+        page_matches = [
+            customer for customer in customers
+            if customer.phone_source_page_id == str(page_id)
+        ]
+        if page_matches:
+            return page_matches[0]
+    return customers[0] if customers else None
+
+
 def import_facebook_messages(messages, commit=True, page_sales_assignments=None):
     imported = 0
     updated = 0
@@ -1877,7 +1895,8 @@ def import_facebook_messages(messages, commit=True, page_sales_assignments=None)
         page_assigned_user_id = page_sales_assignments.get(page_id)
 
         customer = None
-        # Dedup priority: conversation_id > facebook_id > name (no facebook_id only)
+        matched_by_phone = False
+        # Match existing profiles by conversation, Facebook ID, or normalized phone.
         if payload.get('conversation_id'):
             customer = Customer.query.filter(
                 Customer.organization_id == active_organization_id(),
@@ -1888,6 +1907,11 @@ def import_facebook_messages(messages, commit=True, page_sales_assignments=None)
                 Customer.organization_id == active_organization_id(),
                 Customer.facebook_id == payload['facebook_id'],
             ).first()
+        if customer is None and payload['phone']:
+            customer = find_facebook_customer_by_phone(
+                active_organization_id(), payload['phone'], page_id,
+            )
+            matched_by_phone = customer is not None
         if customer is None and not payload.get('facebook_id'):
             # Only dedup by name when no facebook_id — avoid merging distinct FB users
             customer = Customer.query.filter(
@@ -1940,6 +1964,32 @@ def import_facebook_messages(messages, commit=True, page_sales_assignments=None)
             )
             imported += 1
         else:
+            if matched_by_phone or (
+                page_id
+                and customer.phone_source_page_id
+                and customer.phone_source_page_id != page_id
+            ):
+                incoming_message_at = parse_facebook_message_time(
+                    payload['last_message_date'],
+                )
+                existing_message_at = parse_facebook_message_time(
+                    customer.last_message_date,
+                )
+                if (
+                    not existing_message_at
+                    or not incoming_message_at
+                    or incoming_message_at >= existing_message_at
+                ):
+                    customer.last_message_date = payload['last_message_date']
+                    customer.message_excerpt = (
+                        payload['message_excerpt'] or customer.message_excerpt
+                    )
+                customer.message_count = (
+                    (customer.message_count or 0) + payload['message_count']
+                )
+                updated += 1
+                continue
+
             previous_profile = customer_profile_snapshot(customer)
             customer.name = payload['name'] or customer.name
             customer.first_name = payload['first_name'] or customer.first_name
@@ -2404,6 +2454,7 @@ def upsert_facebook_inbox_conversation(
 
     customer = None
     customer_created = False
+    matched_by_phone = False
     if participant_id:
         existing_customer = Customer.query.filter_by(
             organization_id=organization_id,
@@ -2418,6 +2469,11 @@ def upsert_facebook_inbox_conversation(
         ).first()
         if existing_customer and (existing_customer.phone or latest_phone):
             customer = existing_customer
+    if customer is None and latest_phone:
+        customer = find_facebook_customer_by_phone(
+            organization_id, latest_phone, page_id,
+        )
+        matched_by_phone = customer is not None
     previous_profile = None
     if customer is None and participant_id and latest_phone:
         customer = Customer(
@@ -2445,23 +2501,31 @@ def upsert_facebook_inbox_conversation(
             f'{customer.name} vừa được thêm vào CRM.',
         )
     if customer:
-        previous_profile = customer_profile_snapshot(customer)
-        if participant_name and (
-            not customer.name or customer.name == 'Khách hàng Facebook'
-        ):
-            customer.name = participant_name
-        customer.facebook_id = participant_id or customer.facebook_id
-        customer.conversation_id = conversation_id
-        customer.source = 'facebook'
-        if not customer.page_name:
-            customer.page_name = page_name
-            if (
-                customer.assigned_user_id is None
-                and page_sales_assignments.get(page_id) is not None
+        profile_is_linked_from_another_page = (
+            matched_by_phone
+            or (
+                customer.phone_source_page_id
+                and customer.phone_source_page_id != page_id
+            )
+        )
+        if not profile_is_linked_from_another_page:
+            previous_profile = customer_profile_snapshot(customer)
+            if participant_name and (
+                not customer.name or customer.name == 'Khách hàng Facebook'
             ):
-                assign_customer_to_facebook_page(
-                    customer, page_id, page_sales_assignments[page_id],
-                )
+                customer.name = participant_name
+            customer.facebook_id = participant_id or customer.facebook_id
+            customer.conversation_id = conversation_id
+            customer.source = 'facebook'
+            if not customer.page_name:
+                customer.page_name = page_name
+                if (
+                    customer.assigned_user_id is None
+                    and page_sales_assignments.get(page_id) is not None
+                ):
+                    assign_customer_to_facebook_page(
+                        customer, page_id, page_sales_assignments[page_id],
+                    )
 
     if inbox_conversation is None:
         inbox_conversation = FacebookInboxConversation(
@@ -2487,7 +2551,7 @@ def upsert_facebook_inbox_conversation(
     if mark_unread:
         inbox_conversation.is_unread = True
 
-    if customer and latest_phone:
+    if customer and latest_phone and not profile_is_linked_from_another_page:
         update_customer_facebook_phone_source(
             customer,
             page_id,
@@ -2496,7 +2560,7 @@ def upsert_facebook_inbox_conversation(
             latest_phone_at,
             page_sales_assignments,
         )
-    if customer and not customer_created:
+    if customer and not customer_created and previous_profile is not None:
         notify_customer_profile_update(customer, previous_profile)
     latest_message = None
     for raw_message in messages:
@@ -2585,7 +2649,7 @@ def sync_facebook_inbox(organization_id, requested_page_id=None):
 
         next_url = None
         rounds = 0
-        while rounds < 5 and imported < 500:
+        while rounds < MAX_PAGE_PAGINATION_ROUNDS:
             rounds += 1
             params = None if next_url else {
                 'fields': (
@@ -2605,10 +2669,8 @@ def sync_facebook_inbox(organization_id, requested_page_id=None):
                     page_sales_assignments=page_sales_assignments,
                 ):
                     imported += 1
-                    if imported >= 500:
-                        break
             next_url = (payload.get('paging') or {}).get('next')
-            if not next_url or imported >= 500:
+            if not next_url:
                 break
 
     db.session.commit()

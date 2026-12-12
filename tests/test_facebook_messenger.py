@@ -336,6 +336,115 @@ def test_facebook_inbox_sync_keeps_phone_less_threads_without_customer_rows(monk
             db.session.commit()
 
 
+def test_facebook_inbox_sync_links_same_phone_across_pages_without_duplicate_customers(
+    monkeypatch,
+):
+    suffix = uuid.uuid4().hex
+    organization_id = None
+    phone = '09' + str(uuid.uuid4().int % 100000000).zfill(8)
+    phone_in_message = f'+84 {phone[1:]}'
+    page_ids = [f'SHOP_PAGE_A_{suffix}', f'SHOP_PAGE_B_{suffix}']
+    conversation_ids = [f'SHOP_CONV_A_{suffix}', f'SHOP_CONV_B_{suffix}']
+    message_ids = [f'SHOP_MESSAGE_A_{suffix}', f'SHOP_MESSAGE_B_{suffix}']
+    participant_ids = [f'SHOP_PSID_A_{suffix}', f'SHOP_PSID_B_{suffix}']
+    customer_id = None
+    with app.app_context():
+        organization_id = default_organization_id()
+        customer = Customer(
+            organization_id=organization_id,
+            name=f'Existing CRM customer {suffix}',
+            facebook_id=f'EXISTING_FB_{suffix}',
+            phone=phone,
+            source='manual',
+        )
+        db.session.add(customer)
+        db.session.commit()
+        customer_id = customer.id
+
+    pages = [
+        {'id': page_ids[index], 'name': f'Shop {index + 1}', 'access_token': 'test-token'}
+        for index in range(2)
+    ]
+    conversations = {
+        page_ids[index]: {
+            'id': conversation_ids[index],
+            'participants': {'data': [
+                {'id': page_ids[index], 'name': f'Shop {index + 1}'},
+                {'id': participant_ids[index], 'name': f'Facebook name {index + 1}'},
+            ]},
+            'messages': {'data': [{
+                'id': message_ids[index],
+                'from': {
+                    'id': participant_ids[index],
+                    'name': f'Facebook name {index + 1}',
+                },
+                'message': f'Liên hệ {phone_in_message}, tôi nhắn từ page {index + 1}',
+                'created_time': f'2026-02-0{index + 1}T03:04:05+0000',
+            }]},
+        }
+        for index in range(2)
+    }
+
+    monkeypatch.setattr('app.get_facebook_inbox_pages', lambda: pages)
+    monkeypatch.setattr(
+        'app.fetch_facebook_json',
+        lambda endpoint, token, params=None: {
+            'data': [conversations[endpoint.split('/')[0]]],
+        },
+    )
+    try:
+        with app.app_context():
+            imported, synced_pages = sync_facebook_inbox(organization_id)
+            saved_customer = db.session.get(Customer, customer_id)
+            saved_conversations = FacebookInboxConversation.query.filter(
+                FacebookInboxConversation.organization_id == organization_id,
+                FacebookInboxConversation.page_id.in_(page_ids),
+            ).order_by(FacebookInboxConversation.page_id).all()
+            saved_messages = FacebookInboxMessage.query.filter(
+                FacebookInboxMessage.organization_id == organization_id,
+                FacebookInboxMessage.page_id.in_(page_ids),
+            ).all()
+
+            assert imported == 2
+            assert len(synced_pages) == 2
+            assert Customer.query.filter_by(
+                organization_id=organization_id,
+                phone=phone,
+            ).count() == 1
+            assert saved_customer.name == f'Existing CRM customer {suffix}'
+            assert saved_customer.facebook_id == f'EXISTING_FB_{suffix}'
+            assert saved_customer.source == 'manual'
+            assert saved_customer.phone_source_page_id is None
+            assert len(saved_conversations) == 2
+            assert {conversation.customer_id for conversation in saved_conversations} == {
+                customer_id,
+            }
+            assert {conversation.participant_id for conversation in saved_conversations} == set(
+                participant_ids,
+            )
+            assert len(saved_messages) == 2
+            assert {message.page_id for message in saved_messages} == set(page_ids)
+            assert all(phone_in_message in message.message_text for message in saved_messages)
+    finally:
+        with app.app_context():
+            FacebookInboxMessage.query.filter(
+                FacebookInboxMessage.organization_id == organization_id,
+                FacebookInboxMessage.page_id.in_(page_ids),
+            ).delete(synchronize_session=False)
+            FacebookInboxConversation.query.filter(
+                FacebookInboxConversation.organization_id == organization_id,
+                FacebookInboxConversation.page_id.in_(page_ids),
+            ).delete(synchronize_session=False)
+            FacebookInboxPage.query.filter(
+                FacebookInboxPage.organization_id == organization_id,
+                FacebookInboxPage.page_id.in_(page_ids),
+            ).delete(synchronize_session=False)
+            customer = db.session.get(Customer, customer_id)
+            if customer:
+                db.session.delete(customer)
+            db.session.commit()
+
+
 def test_sales_only_see_assigned_facebook_conversations_and_admin_can_assign():
     fixture = create_inbox_fixture()
     try:
@@ -589,11 +698,12 @@ def test_page_sales_assignment_updates_matching_customers_and_future_imports():
                 organization_id=fixture['organization_id'],
                 facebook_id=cross_page_facebook_id,
             ).one()
-            assert cross_page_customer.phone_source_page_id == similar_page_id
-            assert cross_page_customer.phone_source_at == datetime(2026, 2, 1, 10, 0)
-            assert cross_page_customer.page_name == f'{target_page_name} Similar'
-            assert cross_page_customer.assigned_user_id is None
-            assert cross_page_customer.auto_assigned_page_id is None
+            assert cross_page_customer.phone == '0901111222'
+            assert cross_page_customer.phone_source_page_id == fixture['page_id']
+            assert cross_page_customer.phone_source_at == datetime(2026, 1, 1, 10, 0)
+            assert cross_page_customer.page_name == target_page_name
+            assert cross_page_customer.assigned_user_id == fixture['sales_id']
+            assert cross_page_customer.auto_assigned_page_id == fixture['page_id']
 
             import_facebook_messages([
                 {
@@ -610,8 +720,10 @@ def test_page_sales_assignment_updates_matching_customers_and_future_imports():
                 fixture['organization_id'],
             ))
             db.session.refresh(cross_page_customer)
-            assert cross_page_customer.phone_source_page_id == similar_page_id
-            assert cross_page_customer.assigned_user_id is None
+            assert cross_page_customer.phone == '0901111222'
+            assert cross_page_customer.phone_source_page_id == fixture['page_id']
+            assert cross_page_customer.phone_source_at == datetime(2026, 1, 15, 10, 0)
+            assert cross_page_customer.assigned_user_id == fixture['sales_id']
     finally:
         with app.app_context():
             db.session.query(AuditLog).filter_by(

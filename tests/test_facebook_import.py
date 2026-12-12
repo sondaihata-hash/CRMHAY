@@ -212,6 +212,60 @@ def test_facebook_import_does_not_create_customer_without_phone():
         assert Customer.query.filter_by(facebook_id=facebook_id).first() is None
 
 
+def test_facebook_import_updates_existing_phone_match_without_creating_profile():
+    from app import Customer, db, default_organization_id, import_facebook_messages
+
+    suffix = uuid.uuid4().hex
+    phone = '09' + str(uuid.uuid4().int % 100000000).zfill(8)
+    customer_id = None
+    with app.app_context():
+        customer = Customer(
+            organization_id=default_organization_id(),
+            name=f'Existing CRM customer {suffix}',
+            facebook_id=f'EXISTING_FB_{suffix}',
+            conversation_id=f'EXISTING_CONV_{suffix}',
+            phone=phone,
+            source='manual',
+            message_excerpt='Tin nhắn cũ',
+            message_count=3,
+        )
+        db.session.add(customer)
+        db.session.commit()
+        customer_id = customer.id
+
+    try:
+        with app.app_context():
+            imported, updated = import_facebook_messages([{
+                'name': f'Facebook name from another Page {suffix}',
+                'facebook_id': f'OTHER_PAGE_FB_{suffix}',
+                'conversation_id': f'OTHER_PAGE_CONV_{suffix}',
+                'page_id': f'OTHER_PAGE_{suffix}',
+                'phone': f'+84 {phone[1:]}',
+                'message': 'Khách nhắn từ Page khác',
+                'message_count': 2,
+            }])
+            saved_customer = db.session.get(Customer, customer_id)
+
+            assert (imported, updated) == (0, 1)
+            assert Customer.query.filter_by(
+                organization_id=saved_customer.organization_id,
+                phone=phone,
+            ).count() == 1
+            assert saved_customer.name == f'Existing CRM customer {suffix}'
+            assert saved_customer.facebook_id == f'EXISTING_FB_{suffix}'
+            assert saved_customer.conversation_id == f'EXISTING_CONV_{suffix}'
+            assert saved_customer.phone == phone
+            assert saved_customer.source == 'manual'
+            assert saved_customer.message_excerpt == 'Khách nhắn từ Page khác'
+            assert saved_customer.message_count == 5
+    finally:
+        with app.app_context():
+            customer = db.session.get(Customer, customer_id)
+            if customer:
+                db.session.delete(customer)
+                db.session.commit()
+
+
 def test_extract_location_from_message():
     text = "Mình ở quận 7, thành phố Hồ Chí Minh, cần tư vấn gói dịch vụ"
     location = extract_location(text)
