@@ -1,7 +1,7 @@
 import uuid
 
 from app import (
-    AuditLog, Customer, Order, OrderItem, User, app, db,
+    AuditLog, Customer, Order, OrderItem, OrderPayment, User, app, db,
     default_organization_id,
 )
 from auth_helpers import csrf_token, login_admin
@@ -230,6 +230,24 @@ def test_order_actions_edit_recreate_production_and_delete():
         assert f'/orders/{order_id}/production' in detail_html
         assert f'/orders/{order_id}/delete' in detail_html
 
+        with app.app_context():
+            order = db.session.get(Order, order_id)
+            admin = User.query.filter_by(username='test_admin').first()
+            db.session.add(OrderPayment(
+                order_id=order.id,
+                organization_id=order.organization_id,
+                user_id=admin.id,
+                order_code=int('9' + str(uuid.uuid4().int % 100000000).zfill(8)),
+                public_token=uuid.uuid4().hex,
+                amount=200000,
+                payment_method='payos',
+                status='pending',
+                installment='full',
+                checkout_url='https://payos.example/test',
+                qr_code='000201010211TEST_QR',
+            ))
+            db.session.commit()
+
         delivery_slip = client.get(f'/orders/{order_id}/delivery-slip')
         assert delivery_slip.status_code == 200
         delivery_html = delivery_slip.get_data(as_text=True)
@@ -238,6 +256,14 @@ def test_order_actions_edit_recreate_production_and_delete():
         assert customer_name in delivery_html
         assert 'Sensitive delivery address' in delivery_html
         assert 'Cần thu khi giao' in delivery_html
+        assert 'Mã QR thanh toán PayOS' in delivery_html
+        assert 'data:image/svg+xml;base64,' in delivery_html
+
+        with app.app_context():
+            payment = OrderPayment.query.filter_by(order_id=order_id).first()
+            if payment:
+                db.session.delete(payment)
+            db.session.commit()
 
         edit_page = client.get(f'/orders/{order_id}/edit')
         edit_html = edit_page.get_data(as_text=True)

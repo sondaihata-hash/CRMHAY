@@ -5921,6 +5921,19 @@ def update_order_payment(order_id):
 @app.route('/orders/<int:order_id>/payment/payos', methods=['POST'])
 def create_order_payment(order_id):
     order = get_visible_order(order_id)
+    try:
+        payment = ensure_order_payos_payment(order)
+    except RuntimeError as error:
+        flash(str(error), 'danger')
+        return redirect(url_for('order_document', order_id=order.id))
+    if payment is None:
+        flash('Đơn hàng không còn số dư cần thanh toán.', 'warning')
+        return redirect(url_for('order_document', order_id=order.id))
+    flash('Đã tạo mã QR và liên kết thanh toán PayOS.', 'success')
+    return redirect(url_for('order_document', order_id=order.id))
+
+
+def ensure_order_payos_payment(order):
     remaining_amount = int(round(max(
         (order.total_amount or 0) - (order.paid_amount or 0), 0,
     )))
@@ -5934,11 +5947,10 @@ def create_order_payment(order_id):
         amount = remaining_amount
         installment = 'balance' if (order.deposit_amount or 0) > 0 else 'full'
     if amount <= 0:
-        flash('Đơn hàng không còn số dư cần thanh toán.', 'warning')
-        return redirect(url_for('order_document', order_id=order.id))
+        return None
     organization_id = order.organization_id or active_organization_id()
     if not organization_id:
-        return 'Đơn hàng chưa thuộc workspace hợp lệ.', 400
+        raise RuntimeError('Đơn hàng chưa thuộc workspace hợp lệ.')
 
     payment = order.payment
     if (
@@ -5950,7 +5962,7 @@ def create_order_payment(order_id):
         and payment.checkout_url
         and payment.qr_code
     ):
-        return redirect(url_for('order_document', order_id=order.id))
+        return payment
 
     if (
         payment
@@ -5961,8 +5973,7 @@ def create_order_payment(order_id):
         try:
             _payos_cancel_order_link(payment)
         except RuntimeError as error:
-            flash(f'Không thể cập nhật khoản thanh toán: {error}', 'danger')
-            return redirect(url_for('order_document', order_id=order.id))
+            raise RuntimeError(f'Không thể cập nhật khoản thanh toán: {error}') from error
         payment.status = 'cancelled'
         record_audit('order.payment_cancelled', 'OrderPayment', payment.id, {
             'reason': 'payment_amount_changed',
@@ -5999,8 +6010,7 @@ def create_order_payment(order_id):
         checkout_url, qr_code, provider_payload = _payos_create_order_link(payment)
     except RuntimeError as error:
         db.session.rollback()
-        flash(f'Không thể tạo thanh toán PayOS: {error}', 'danger')
-        return redirect(url_for('order_document', order_id=order.id))
+        raise RuntimeError(f'Không thể tạo thanh toán PayOS: {error}') from error
 
     payment.checkout_url = checkout_url
     payment.qr_code = qr_code
@@ -6012,8 +6022,7 @@ def create_order_payment(order_id):
         'installment': installment,
     }, organization_id)
     db.session.commit()
-    flash('Đã tạo mã QR và liên kết thanh toán PayOS.', 'success')
-    return redirect(url_for('order_document', order_id=order.id))
+    return payment
 
 
 @app.route('/orders/<int:order_id>/commission')
@@ -6072,10 +6081,25 @@ def order_document(order_id):
 @app.route('/orders/<int:order_id>/delivery-slip')
 def order_delivery_slip(order_id):
     order = get_visible_order(order_id)
+    remaining_amount = int(round(max(
+        (order.total_amount or 0) - (order.paid_amount or 0), 0,
+    )))
+    qr_image = None
+    payment_error = None
+    if remaining_amount > 0:
+        try:
+            payment = ensure_order_payos_payment(order)
+            if payment and payment.status == 'pending' and payment.qr_code:
+                qr_image = _qr_data_uri(payment.qr_code)
+        except RuntimeError as error:
+            payment_error = str(error)
     return render_template(
         'order_delivery_slip.html',
         order=order,
         order_company_profile=get_order_company_profile(active_organization_id()),
+        remaining_amount=remaining_amount,
+        qr_image=qr_image,
+        payment_error=payment_error,
     )
 
 

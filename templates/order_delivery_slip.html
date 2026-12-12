@@ -74,6 +74,23 @@
         font-size: 17px;
         font-weight: 700;
       }
+      .payment-qr {
+        margin-top: 14px;
+        text-align: center;
+      }
+      .payment-qr img {
+        width: 42mm;
+        height: 42mm;
+      }
+      .payment-qr p {
+        margin: 6px 0 0;
+        font-weight: 700;
+      }
+      .payment-error {
+        margin-top: 10px;
+        color: #b91c1c;
+        text-align: center;
+      }
       .signatures {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
@@ -147,8 +164,17 @@
       <div class="totals">
         <div class="totals-row"><span>Tổng đơn hàng:</span><span>{{ '{:,.0f}'.format(order.total_amount) }} đ</span></div>
         <div class="totals-row"><span>Đã thanh toán:</span><span>{{ '{:,.0f}'.format(order.paid_amount or 0) }} đ</span></div>
-        <div class="totals-row due"><span>Cần thu khi giao:</span><span>{{ '{:,.0f}'.format([order.total_amount - (order.paid_amount or 0), 0]|max) }} đ</span></div>
+        <div class="totals-row due"><span>Cần thu khi giao:</span><span>{{ '{:,.0f}'.format(remaining_amount) }} đ</span></div>
       </div>
+
+      {% if remaining_amount > 0 and qr_image %}
+        <div class="payment-qr">
+          <img src="{{ qr_image }}" alt="Mã QR thanh toán PayOS">
+          <p>Quét mã QR để thanh toán {{ '{:,.0f}'.format(order.payment.amount if order.payment else remaining_amount) }} đ</p>
+        </div>
+      {% elif remaining_amount > 0 and payment_error %}
+        <p class="payment-error">Không thể tạo mã QR thanh toán: {{ payment_error }}</p>
+      {% endif %}
 
       {% if order.note %}
         <p><strong>Ghi chú:</strong> {{ order.note }}</p>
