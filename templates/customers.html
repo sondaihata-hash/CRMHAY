@@ -387,7 +387,7 @@
         </span>
       </button>
     </form>
-    <form method="post" action="/customers/scan-regions" onsubmit="return confirm('Bắt đầu rà soát khách Facebook chưa có khu vực? CRM chỉ bổ sung khu vực còn trống, không ghi đè thông tin khách hàng hiện có.')">
+    <form method="post" action="/customers/scan-regions" onsubmit="return confirm('Bắt đầu quét tự động theo từng đợt? CRM sẽ tự tiếp tục khi chạm giới hạn mỗi đợt, chỉ bổ sung khu vực còn trống và không ghi đè thông tin hiện có.')">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
       <button class="btn btn-outline-primary" type="submit">
         <i class="bi bi-geo-alt me-1"></i> Quét khu vực khách cũ

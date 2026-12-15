@@ -1163,3 +1163,17 @@ def test_region_backfill_ignores_empty_or_unknown_location():
     customer = Customer(name='Unknown region customer', location=None)
     assert persist_customer_region_if_blank(customer, '') is False
     assert customer.location is None
+
+
+
+def test_region_scan_resumes_when_customers_remain_after_cursor():
+    from app import should_restart_customer_region_scan
+
+    assert should_restart_customer_region_scan(25, 80) is False
+
+
+def test_region_scan_retries_skipped_customers_after_reaching_end():
+    from app import should_restart_customer_region_scan
+
+    assert should_restart_customer_region_scan(0, 12) is True
+    assert should_restart_customer_region_scan(0, 0) is False
