@@ -8940,6 +8940,11 @@ def _run_customer_region_scan(job_id, batch_size=20, max_message_pages=5):
             logger.exception('Customer region backfill failed.')
 
 
+def should_restart_customer_region_scan(pending_after_cursor, pending_anywhere):
+    """Retry a completed pass only when skipped customers still lack a region."""
+    return pending_after_cursor == 0 and pending_anywhere > 0
+
+
 def start_customer_region_scan(organization_id):
     if not get_facebook_token():
         return None, False
@@ -8967,7 +8972,7 @@ def start_customer_region_scan(organization_id):
             db.or_(Customer.location.is_(None), Customer.location == ''),
             Customer.conversation_id.isnot(None),
         ).count()
-        if not pending_after_cursor and pending_anywhere:
+        if should_restart_customer_region_scan(pending_after_cursor, pending_anywhere):
             # Start another pass only for customers skipped or temporarily unavailable.
             cursor.last_customer_id = 0
         cursor.updated_at = datetime.utcnow()
