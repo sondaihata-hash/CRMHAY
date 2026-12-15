@@ -1734,8 +1734,9 @@ def normalize_location_name(location):
     value = re.sub(r'\s+', ' ', location.strip(' ,:-'))
     aliases = {
         'tp.hcm': 'TP.HCM', 'tp hcm': 'TP.HCM', 'tphcm': 'TP.HCM',
-        'sài gòn': 'TP.HCM', 'hồ chí minh': 'TP.HCM',
-        'thành phố hồ chí minh': 'TP.HCM', 'ho chi minh city': 'TP.HCM',
+        'sài gòn': 'Hồ Chí Minh', 'hồ chí minh': 'Hồ Chí Minh',
+        'thành phố hồ chí minh': 'Hồ Chí Minh', 'ho chi minh city': 'Hồ Chí Minh',
+        'tp.hcm': 'Hồ Chí Minh', 'tp hcm': 'Hồ Chí Minh', 'tphcm': 'Hồ Chí Minh',
         'hà nội': 'Hà Nội', 'ha noi': 'Hà Nội',
         'gia viễn': 'Gia Viễn, Ninh Bình', 'gia vien': 'Gia Viễn, Ninh Bình',
         'củ chi': 'Củ Chi, TP.HCM', 'cu chi': 'Củ Chi, TP.HCM',
@@ -1749,7 +1750,7 @@ def normalize_location_name(location):
     key = value.casefold()
     if key in aliases:
         return aliases[key]
-    return value[:200]
+    return value.title().replace('Thành Phố', 'Thành phố')[:200]
 
 
 def extract_location(text_value):
