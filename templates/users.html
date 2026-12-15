@@ -7,15 +7,31 @@
     <h2 class="section-title mb-3">Tạo tài khoản Sales</h2>
     <form action="{{ url_for('add_user') }}" method="post" class="row g-3 align-items-end">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-      <div class="col-md-5"><label class="form-label fw-semibold" for="username">Tên đăng nhập</label><input class="form-control" id="username" name="username" required></div>
-      <div class="col-md-5"><label class="form-label fw-semibold" for="password">Mật khẩu tạm thời</label><input class="form-control" id="password" name="password" type="password" minlength="8" required></div>
+      <div class="col-md-4"><label class="form-label fw-semibold" for="full_name">Tên Sales</label><input class="form-control" id="full_name" name="full_name" maxlength="200" required></div>
+      <div class="col-md-3"><label class="form-label fw-semibold" for="username">Tên đăng nhập</label><input class="form-control" id="username" name="username" required></div>
+      <div class="col-md-3"><label class="form-label fw-semibold" for="password">Mật khẩu tạm thời</label><input class="form-control" id="password" name="password" type="password" minlength="8" required></div>
       <div class="col-md-2 d-grid"><button class="btn primary-btn" type="submit">Tạo Sales</button></div>
     </form>
   </section>
   <section class="panel table-card">
     <div class="customer-list-toolbar"><span>Danh sách tài khoản</span><span class="text-secondary">Sales chỉ thấy khách được giao</span></div>
-    <div class="table-responsive"><table class="table mb-0"><thead><tr><th>Tài khoản</th><th>Vai trò</th><th>Trạng thái</th><th>Lần đăng nhập cuối</th><th></th></tr></thead><tbody>
-      {% for user in users %}<tr><td class="fw-semibold">{{ user.username }}</td><td><span class="badge-soft">{{ user.role|upper }}</span></td><td>{{ 'Đang hoạt động' if user.is_active else 'Đã khóa' }}</td><td>{{ user.last_login_at.strftime('%d/%m/%Y %H:%M') if user.last_login_at else 'Chưa đăng nhập' }}</td><td>{% if user.role == 'sales' %}<form action="{{ url_for('toggle_user', user_id=user.id) }}" method="post"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-secondary action-btn" type="submit">{{ 'Khóa' if user.is_active else 'Mở khóa' }}</button></form>{% endif %}</td></tr>{% else %}<tr><td colspan="5" class="text-center text-secondary py-4">Chưa có tài khoản.</td></tr>{% endfor %}
+    <div class="table-responsive"><table class="table mb-0 align-middle"><thead><tr><th>Tên Sales</th><th>Tên đăng nhập</th><th>Vai trò</th><th>Trạng thái</th><th>Lần đăng nhập cuối</th><th></th></tr></thead><tbody>
+      {% for user in users %}<tr>
+        <td>
+          {% if user.role == 'sales' %}
+          <form action="{{ url_for('update_user_name', user_id=user.id) }}" method="post" class="d-flex gap-2">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <input class="form-control form-control-sm" name="full_name" value="{{ user.full_name or '' }}" maxlength="200" placeholder="{{ user.username }}" aria-label="Tên Sales cho {{ user.username }}" required>
+            <button class="btn btn-sm btn-outline-primary text-nowrap" type="submit">Lưu tên</button>
+          </form>
+          {% else %}<span class="fw-semibold">{{ user.full_name or user.username }}</span>{% endif %}
+        </td>
+        <td class="fw-semibold">{{ user.username }}</td>
+        <td><span class="badge-soft">{{ user.role|upper }}</span></td>
+        <td>{{ 'Đang hoạt động' if user.is_active else 'Đã khóa' }}</td>
+        <td>{{ user.last_login_at.strftime('%d/%m/%Y %H:%M') if user.last_login_at else 'Chưa đăng nhập' }}</td>
+        <td>{% if user.role == 'sales' %}<form action="{{ url_for('toggle_user', user_id=user.id) }}" method="post"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-secondary action-btn" type="submit">{{ 'Khóa' if user.is_active else 'Mở khóa' }}</button></form>{% endif %}</td>
+      </tr>{% else %}<tr><td colspan="6" class="text-center text-secondary py-4">Chưa có tài khoản.</td></tr>{% endfor %}
     </tbody></table></div>
   </section>
 {% endblock %}

@@ -152,7 +152,7 @@
                     <select class="form-select" name="user_id">
                       <option value="">Chưa ghép</option>
                       {% for sales_user in commission_sales_users %}
-                        <option value="{{ sales_user.id }}" {% if commission_mappings.get(employee_code) == sales_user.id %}selected{% endif %}>{{ sales_user.username }}</option>
+                        <option value="{{ sales_user.id }}" {% if commission_mappings.get(employee_code) == sales_user.id %}selected{% endif %}>{{ sales_user.full_name or sales_user.username }}</option>
                       {% endfor %}
                     </select>
                     <button class="btn btn-sm btn-outline-primary text-nowrap">Lưu ghép</button>

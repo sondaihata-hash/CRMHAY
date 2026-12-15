@@ -86,7 +86,7 @@
                 <td>{{ customer.location or 'Chưa cập nhật nơi ở' }}</td>
                 <td>{{ customer.phone or '—' }}</td>
                 <td>{{ customer.page_name or '—' }}</td>
-                <td>{{ customer.assigned_user.username if customer.assigned_user else 'Chưa phân công' }}</td>
+                <td>{{ (customer.assigned_user.full_name or customer.assigned_user.username) if customer.assigned_user else 'Chưa phân công' }}</td>
                 <td>{{ customer.created_at.strftime('%d/%m/%Y') if customer.created_at else '—' }}</td>
                 <td class="text-end"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('customer_detail', c_id=customer.id) }}">Chi tiết</a></td>
               </tr>

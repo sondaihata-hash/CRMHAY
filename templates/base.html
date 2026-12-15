@@ -527,7 +527,7 @@
                     </div>
                   </div>
                 </div>
-                <a class="text-white-50 small text-decoration-none" href="{{ url_for('change_password') }}">{{ user.username }} · Đổi mật khẩu</a>
+                <a class="text-white-50 small text-decoration-none" href="{{ url_for('change_password') }}">{{ user.full_name or user.username }} · Đổi mật khẩu</a>
                 <form method="post" action="{{ url_for('logout') }}" class="d-flex">
                   <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                   <button class="btn btn-sm btn-outline-light action-btn" type="submit">Đăng xuất</button>

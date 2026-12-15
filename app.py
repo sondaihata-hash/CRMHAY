@@ -237,6 +237,7 @@ class User(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=True, index=True, default=default_organization_id)
     username = db.Column(db.String(120), unique=True, nullable=False, index=True)
+    full_name = db.Column(db.String(200), nullable=True)
     password_hash = db.Column(db.String(255), nullable=False)
     role = db.Column(db.String(20), nullable=False, default='sales')
     is_active = db.Column(db.Boolean, nullable=False, default=True)
@@ -1252,21 +1253,48 @@ def users():
 @admin_required
 def add_user():
     username = (request.form.get('username') or '').strip().lower()
+    full_name = (request.form.get('full_name') or '').strip()
     password = request.form.get('password') or ''
-    if not username or len(password) < 8:
-        flash('Tên đăng nhập và mật khẩu tối thiểu 8 ký tự là bắt buộc.', 'danger')
+    if not full_name or len(full_name) > 200 or not username or len(password) < 8:
+        flash('Tên Sales, tên đăng nhập và mật khẩu tối thiểu 8 ký tự là bắt buộc.', 'danger')
     elif User.query.filter_by(username=username).first():
         flash('Tên đăng nhập đã tồn tại.', 'warning')
     else:
         user = User(
-            username=username, password_hash=generate_password_hash(password), role='sales',
+            username=username, full_name=full_name,
+            password_hash=generate_password_hash(password), role='sales',
             organization_id=active_organization_id(),
         )
         db.session.add(user)
         db.session.flush()
-        record_audit('user.create', 'User', user.id, {'role': user.role})
+        record_audit('user.create', 'User', user.id, {
+            'role': user.role,
+            'username': user.username,
+            'full_name': user.full_name,
+        })
         db.session.commit()
         flash('Đã tạo tài khoản Sales.', 'success')
+    return redirect(url_for('users'))
+
+
+@app.route('/admin/users/<int:user_id>/name', methods=['POST'])
+@admin_required
+def update_user_name(user_id):
+    user = visible_user_query().filter(User.id == user_id).first_or_404()
+    full_name = (request.form.get('full_name') or '').strip()
+    if user.role != 'sales':
+        flash('Chỉ có thể chỉnh sửa tên tài khoản Sales.', 'warning')
+    elif not full_name or len(full_name) > 200:
+        flash('Tên Sales là bắt buộc và không được vượt quá 200 ký tự.', 'danger')
+    else:
+        previous_name = user.full_name
+        user.full_name = full_name
+        record_audit('user.name_change', 'User', user.id, {
+            'previous_full_name': previous_name,
+            'full_name': full_name,
+        })
+        db.session.commit()
+        flash('Đã cập nhật tên Sales.', 'success')
     return redirect(url_for('users'))
 
 
@@ -1375,13 +1403,21 @@ def ensure_sales_group_columns():
         db.session.commit()
 
 
-def ensure_user_columns():
-    columns = {column['name'] for column in inspect(db.engine).get_columns('user')}
-    new_columns = {'role': "TEXT DEFAULT 'sales'", 'is_active': 'BOOLEAN DEFAULT 1', 'last_login_at': 'DATETIME'}
-    for column_name, column_type in new_columns.items():
-        if column_name not in columns:
-            db.session.execute(text(f'ALTER TABLE "user" ADD COLUMN {column_name} {column_type}'))
-    db.session.commit()
+def ensure_user_columns(engine=None):
+    engine = engine or db.engine
+    columns = {column['name'] for column in inspect(engine).get_columns('user')}
+    new_columns = {
+        'role': "TEXT DEFAULT 'sales'",
+        'is_active': 'BOOLEAN DEFAULT 1',
+        'last_login_at': 'DATETIME',
+        'full_name': 'VARCHAR(200)',
+    }
+    with engine.begin() as connection:
+        for column_name, column_type in new_columns.items():
+            if column_name not in columns:
+                connection.execute(text(
+                    f'ALTER TABLE "user" ADD COLUMN {column_name} {column_type}'
+                ))
 
 
 def csrf_token():
@@ -7453,6 +7489,10 @@ def facebook_inbox_conversation_json(conversation):
         'labels': labels if isinstance(labels, list) else [],
         'assigned_user_id': assigned_user.id if assigned_user else None,
         'assigned_username': assigned_user.username if assigned_user else None,
+        'assigned_user_name': (
+            assigned_user.full_name or assigned_user.username
+            if assigned_user else None
+        ),
         'updated_at': conversation.updated_at.isoformat() if conversation.updated_at else None,
     }
 
@@ -8521,7 +8561,10 @@ def serialize_customer(c):
         'last_message_date': c.last_message_date.isoformat() if c.last_message_date else None,
         'created_at': c.created_at.isoformat() if c.created_at else None,
         'assigned_user_id': c.assigned_user_id,
-        'assigned_user_name': c.assigned_user.username if c.assigned_user else None,
+        'assigned_user_name': (
+            c.assigned_user.full_name or c.assigned_user.username
+            if c.assigned_user else None
+        ),
     }
 
 
@@ -8613,7 +8656,15 @@ def api_login():
     db.session.add(ApiToken(token=token_str, user_id=user.id))
     user.last_login_at = datetime.utcnow()
     db.session.commit()
-    return {'token': token_str, 'user': {'id': user.id, 'username': user.username, 'role': user.role}}
+    return {
+        'token': token_str,
+        'user': {
+            'id': user.id,
+            'username': user.username,
+            'full_name': user.full_name,
+            'role': user.role,
+        },
+    }
 
 
 @app.route('/api/logout', methods=['POST'])
@@ -8633,6 +8684,7 @@ def api_profile():
         'user': {
             'id': user.id,
             'username': user.username,
+            'full_name': user.full_name,
             'role': user.role,
         },
     }
@@ -8651,6 +8703,7 @@ def api_admin_users():
             {
                 'id': user.id,
                 'username': user.username,
+                'full_name': user.full_name,
                 'is_active': user.is_active,
             }
             for user in users

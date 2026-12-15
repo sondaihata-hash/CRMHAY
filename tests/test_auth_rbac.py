@@ -1,8 +1,77 @@
 import uuid
 
+from sqlalchemy import create_engine, inspect, text
+
 from app import Customer, User, app, db
 from auth_helpers import csrf_token, login_admin
 from werkzeug.security import generate_password_hash
+
+
+def test_admin_can_create_and_rename_sales_with_display_name():
+    suffix = uuid.uuid4().hex
+    username = f'sales_{suffix}'
+    client = login_admin(app.test_client())
+    token = csrf_token(client, '/admin/users')
+    try:
+        page = client.get('/admin/users')
+        assert page.status_code == 200
+        assert 'name="full_name"' in page.get_data(as_text=True)
+        assert 'Tên đăng nhập' in page.get_data(as_text=True)
+
+        created = client.post(
+            '/admin/users/add',
+            data={
+                '_csrf_token': token,
+                'full_name': 'Nguyễn Thị Lan',
+                'username': username,
+                'password': 'SalesPass123!',
+            },
+        )
+        assert created.status_code == 302
+        with app.app_context():
+            sales = User.query.filter_by(username=username).one()
+            sales_id = sales.id
+            assert sales.full_name == 'Nguyễn Thị Lan'
+
+        updated = client.post(
+            f'/admin/users/{sales_id}/name',
+            data={'_csrf_token': token, 'full_name': 'Trần Thị Mai'},
+        )
+        assert updated.status_code == 302
+        with app.app_context():
+            sales = db.session.get(User, sales_id)
+            assert sales.full_name == 'Trần Thị Mai'
+            listing = client.get('/admin/users').get_data(as_text=True)
+            assert 'Trần Thị Mai' in listing
+            assert username in listing
+    finally:
+        with app.app_context():
+            sales = User.query.filter_by(username=username).first()
+            if sales:
+                from app import AuditLog
+
+                AuditLog.query.filter_by(
+                    resource_type='User',
+                    resource_id=str(sales.id),
+                ).delete(synchronize_session=False)
+                db.session.delete(sales)
+                db.session.commit()
+
+
+def test_user_migration_adds_full_name_to_legacy_table():
+    from app import ensure_user_columns
+
+    engine = create_engine('sqlite:///:memory:')
+    with engine.begin() as connection:
+        connection.execute(text(
+            'CREATE TABLE "user" (id INTEGER PRIMARY KEY, username VARCHAR(120))'
+        ))
+
+    ensure_user_columns(engine)
+
+    assert 'full_name' in {
+        column['name'] for column in inspect(engine).get_columns('user')
+    }
 
 
 def test_protected_routes_require_login():

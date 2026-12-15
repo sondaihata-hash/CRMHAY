@@ -114,7 +114,7 @@
       <select id="detail-assignee" class="form-select form-select-sm" disabled>
         <option value="">Chưa phân công</option>
         {% for sales_user in sales_users %}
-          <option value="{{ sales_user.id }}">{{ sales_user.username }}</option>
+          <option value="{{ sales_user.id }}">{{ sales_user.full_name or sales_user.username }}</option>
         {% endfor %}
       </select>
     </div>
@@ -200,7 +200,9 @@
       const meta = document.createElement('div');
       meta.className = 'd-flex justify-content-between small text-secondary mt-1';
       addText(meta, 'span', 'text-truncate', conversation.page_name);
-      if (conversation.assigned_username) addText(meta, 'span', 'ms-2', conversation.assigned_username);
+      if (conversation.assigned_user_name || conversation.assigned_username) {
+        addText(meta, 'span', 'ms-2', conversation.assigned_user_name || conversation.assigned_username);
+      }
       button.appendChild(meta);
       button.addEventListener('click', () => openConversation(conversation.id));
       conversationList.appendChild(button);

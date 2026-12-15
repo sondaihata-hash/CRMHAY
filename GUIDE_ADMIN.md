@@ -18,10 +18,13 @@
 
 ### Tạo tài khoản Sales mới
 1. Bấm "Tạo tài khoản mới"
-2. Nhập username (không dấu, chữ thường)
-3. Tạo password mạnh (tối thiểu 8 ký tự)
-4. Bấm "Tạo"
-5. Ghi lại username và password để cấp cho sales
+2. Nhập tên hiển thị của Sales, tên đăng nhập (không dấu, chữ thường) và mật khẩu tạm thời (tối thiểu 8 ký tự)
+3. Bấm "Tạo Sales"
+4. Ghi lại tên đăng nhập và mật khẩu để cấp cho Sales
+
+### Chỉnh sửa tên Sales
+- Sửa tên ở cột "Tên Sales" trong danh sách tài khoản rồi bấm "Lưu tên".
+- Tên hiển thị được dùng trong các danh sách phân công; tên đăng nhập không thay đổi.
 
 ### Khóa/Mở khóa tài khoản
 1. Tìm sales trong danh sách

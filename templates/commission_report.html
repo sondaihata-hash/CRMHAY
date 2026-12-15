@@ -40,7 +40,7 @@
           <thead><tr><th>Sales</th><th class="text-center">Số đơn đã tính</th><th class="text-end">Hoa hồng</th></tr></thead>
           <tbody>
             {% for row in sales_totals %}
-              <tr><td>{{ row.sales_user.username if row.sales_user else 'Chưa phân công' }}</td><td class="text-center">{{ row.orders }}</td><td class="text-end fw-semibold">{{ '{:,.0f}'.format(row.commission) }} đ</td></tr>
+              <tr><td>{{ (row.sales_user.full_name or row.sales_user.username) if row.sales_user else 'Chưa phân công' }}</td><td class="text-center">{{ row.orders }}</td><td class="text-end fw-semibold">{{ '{:,.0f}'.format(row.commission) }} đ</td></tr>
             {% else %}
               <tr><td colspan="3" class="text-center text-secondary py-4">Chưa có đơn đủ điều kiện trong khoảng thời gian này.</td></tr>
             {% endfor %}
@@ -60,7 +60,7 @@
             {% set order = row.order %}
             {% set summary = row.summary %}
             <tr>
-              {% if is_commission_admin %}<td>{{ order.sales_user.username if order.sales_user else 'Chưa phân công' }}</td>{% endif %}
+              {% if is_commission_admin %}<td>{{ (order.sales_user.full_name or order.sales_user.username) if order.sales_user else 'Chưa phân công' }}</td>{% endif %}
               <td><strong>{{ order.code }}</strong><small class="d-block text-secondary">{{ order.customer.name }}</small></td>
               <td>{{ order.created_at.strftime('%d/%m/%Y') }}</td>
               <td>{{ order.status }}</td>
