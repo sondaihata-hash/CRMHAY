@@ -133,6 +133,11 @@ AI không có kết quả hoặc không truy cập được, CRM vẫn tiếp t�
 liệu chat/API Meta sẵn có. Trường "Từ ..." (quê quán) không được dùng để chia
 khách.
 
+Trên Windows, script `scripts/run_crm_watchdog.py` tự gọi `ollama serve` trước
+khi khởi động CRM và `scripts/serve_crm.py` tự đặt hai biến trên. Vì vậy, khi
+watchdog CRM đã được cấu hình chạy lúc đăng nhập/khởi động máy, AI local cũng
+tự khởi động cùng CRM. Không cần mở ứng dụng Ollama thủ công.
+
 ### Tin nhắn Facebook Messenger trong hồ sơ khách hàng
 
 CRM hiển thị hội thoại Messenger trong hồ sơ của từng khách hàng; người dùng có
