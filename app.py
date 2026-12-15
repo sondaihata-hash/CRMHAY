@@ -8780,7 +8780,8 @@ def _run_customer_region_scan(job_id, batch_size=20, max_message_pages=5):
             return
         organization_id = job.organization_id
         job.status = 'running'
-        job.started_at = datetime.utcnow()
+        if not job.started_at:
+            job.started_at = datetime.utcnow()
         job.message = 'Đang rà soát khách hàng chưa có khu vực...'
         job.progress_message = job.message
         db.session.commit()
@@ -8799,11 +8800,13 @@ def _run_customer_region_scan(job_id, batch_size=20, max_message_pages=5):
                 Customer.source == 'facebook',
                 db.or_(Customer.location.is_(None), Customer.location == ''),
                 Customer.conversation_id.isnot(None),
-                Customer.id > cursor.last_customer_id,
             ).count()
+            scanned = int(job.progress_current or 0)
+            found = int(job.imported or 0)
+            skipped = int(job.updated or 0)
             job.progress_total = total
             db.session.commit()
-            scanned = found = skipped = api_calls = 0
+            api_calls = 0
             api_budget = min(get_facebook_api_call_limit(), 500)
             while scanned < total and api_calls < api_budget:
                 batch = Customer.query.filter(
@@ -8889,19 +8892,39 @@ def _run_customer_region_scan(job_id, batch_size=20, max_message_pages=5):
                 cursor.updated_at = datetime.utcnow()
                 db.session.commit()
 
-            remaining = Customer.query.filter(
+            remaining_after_cursor = Customer.query.filter(
                 Customer.organization_id == organization_id,
                 Customer.source == 'facebook',
                 db.or_(Customer.location.is_(None), Customer.location == ''),
                 Customer.conversation_id.isnot(None),
                 Customer.id > cursor.last_customer_id,
             ).count()
+            remaining_total = Customer.query.filter(
+                Customer.organization_id == organization_id,
+                Customer.source == 'facebook',
+                db.or_(Customer.location.is_(None), Customer.location == ''),
+                Customer.conversation_id.isnot(None),
+            ).count()
             job.progress_current = scanned
-            job.progress_total = max(total, scanned)
+            job.progress_total = scanned + remaining_after_cursor
             job.imported = found
             job.updated = skipped
-            job.status = 'warning' if remaining or skipped else 'success'
-            job.message = f'Đã rà soát {scanned} khách; cập nhật khu vực {found}; bỏ qua {skipped}; còn {remaining} khách ở các đợt sau.'
+            if remaining_after_cursor:
+                job.status = 'running'
+                job.message = f'Đã rà soát {scanned}; cập nhật khu vực {found}; bỏ qua {skipped}. Đang tự động chuyển sang đợt tiếp theo; còn {remaining_after_cursor} khách.'
+                job.progress_message = job.message[:300]
+                db.session.commit()
+                if celery:
+                    customer_region_scan_task.apply_async(args=[job_id], countdown=5)
+                else:
+                    continuation = threading.Timer(
+                        5, _run_customer_region_scan, args=(job_id,),
+                    )
+                    continuation.daemon = True
+                    continuation.start()
+                return
+            job.status = 'warning' if remaining_total or skipped else 'success'
+            job.message = f'Đã hoàn tất lượt quét {scanned} khách; cập nhật khu vực {found}; bỏ qua {skipped}; còn {remaining_total} khách chưa có khu vực (có thể thiếu lịch sử hoặc không truy cập được).' 
             job.progress_message = job.message[:300]
             job.finished_at = datetime.utcnow()
             db.session.commit()
@@ -8931,7 +8954,22 @@ def start_customer_region_scan(organization_id):
         cursor = CustomerRegionScanCursor(organization_id=organization_id)
         db.session.add(cursor)
     else:
-        cursor.last_customer_id = 0
+        pending_after_cursor = Customer.query.filter(
+            Customer.organization_id == organization_id,
+            Customer.source == 'facebook',
+            db.or_(Customer.location.is_(None), Customer.location == ''),
+            Customer.conversation_id.isnot(None),
+            Customer.id > cursor.last_customer_id,
+        ).count()
+        pending_anywhere = Customer.query.filter(
+            Customer.organization_id == organization_id,
+            Customer.source == 'facebook',
+            db.or_(Customer.location.is_(None), Customer.location == ''),
+            Customer.conversation_id.isnot(None),
+        ).count()
+        if not pending_after_cursor and pending_anywhere:
+            # Start another pass only for customers skipped or temporarily unavailable.
+            cursor.last_customer_id = 0
         cursor.updated_at = datetime.utcnow()
     job = SyncJob(
         id=str(uuid.uuid4()), organization_id=organization_id,
