@@ -18,3 +18,5 @@ service:
       value: "true"
     - key: PORT
       value: "8000"
+    - key: CRM_ENABLE_LOCAL_FACEBOOK_SCHEDULER
+      value: "1"
