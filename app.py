@@ -1731,10 +1731,26 @@ def extract_latest_customer_phone(messages, page_id):
 def normalize_location_name(location):
     if not isinstance(location, str):
         return ''
-    normalized = location.strip().title()
-    if re.fullmatch(r'tp\.?\s*hcm', location.strip(), re.IGNORECASE):
-        return 'Hồ Chí Minh'
-    return normalized.replace('Thành Phố', 'Thành phố')[:200].strip()
+    value = re.sub(r'\s+', ' ', location.strip(' ,:-'))
+    aliases = {
+        'tp.hcm': 'TP.HCM', 'tp hcm': 'TP.HCM', 'tphcm': 'TP.HCM',
+        'sài gòn': 'Hồ Chí Minh', 'hồ chí minh': 'Hồ Chí Minh',
+        'thành phố hồ chí minh': 'Hồ Chí Minh', 'ho chi minh city': 'Hồ Chí Minh',
+        'tp.hcm': 'Hồ Chí Minh', 'tp hcm': 'Hồ Chí Minh', 'tphcm': 'Hồ Chí Minh',
+        'hà nội': 'Hà Nội', 'ha noi': 'Hà Nội',
+        'gia viễn': 'Gia Viễn, Ninh Bình', 'gia vien': 'Gia Viễn, Ninh Bình',
+        'củ chi': 'Củ Chi, TP.HCM', 'cu chi': 'Củ Chi, TP.HCM',
+        'thủ đức': 'Thủ Đức, TP.HCM', 'thu duc': 'Thủ Đức, TP.HCM',
+        'biên hòa': 'Biên Hòa, Đồng Nai', 'bien hoa': 'Biên Hòa, Đồng Nai',
+        'đồng nai': 'Đồng Nai', 'dong nai': 'Đồng Nai',
+        'bình dương': 'Bình Dương', 'binh duong': 'Bình Dương',
+        'ninh bình': 'Ninh Bình', 'ninh binh': 'Ninh Bình',
+        'ung hòa': 'Ứng Hòa, Hà Nội', 'ung hoa': 'Ứng Hòa, Hà Nội',
+    }
+    key = value.casefold()
+    if key in aliases:
+        return aliases[key]
+    return value.title().replace('Thành Phố', 'Thành phố')[:200]
 
 
 def extract_location(text_value):
@@ -1760,7 +1776,8 @@ def extract_location(text_value):
         'thành phố hồ chí minh', 'hồ chí minh', 'hà nội', 'đà nẵng', 'hải phòng',
         'cần thơ', 'biên hòa', 'buôn ma thuột', 'thái nguyên', 'nam định',
         'nha trang', 'đà lạt', 'vũng tàu', 'quy nhơn', 'hạ long', 'thanh hóa',
-        'bắc ninh', 'quận 10', 'quận 11', 'quận 12', 'quận 1', 'quận 2',
+        'bắc ninh', 'ninh bình', 'gia viễn', 'củ chi', 'thủ đức', 'bình dương',
+        'đồng nai', 'ứng hòa', 'quận 10', 'quận 11', 'quận 12', 'quận 1', 'quận 2',
         'quận 3', 'quận 4', 'quận 5', 'quận 6', 'quận 7', 'quận 8', 'quận 9',
         'huế', 'vinh', 'tp.hcm', 'tp hcm', 'tphcm', 'sài gòn',
     ]
@@ -1792,13 +1809,13 @@ def is_private_local_ai_endpoint(endpoint):
 
 
 def extract_location_with_local_ai(message_text, profile_location=''):
-    """Extract an explicitly stated Vietnamese address with a local Ollama API.
+    """Extract a coarse customer area from chat or Meta's current-city profile field.
 
-    The service is deliberately opt-in and expected to run on the same private
-    network as CRM. It must return JSON only; malformed, unavailable, or
-    speculative answers are ignored so imports remain reliable.
+    The opt-in local Ollama service is restricted to private endpoints. Meta's
+    current location is usable as a fallback; hometown/work/education are not
+    treated as proof of where the customer currently lives.
     """
-    if not local_ai_location_extraction_enabled() or not message_text:
+    if not local_ai_location_extraction_enabled() or not (message_text or profile_location):
         return ''
     endpoint = (os.environ.get('CRM_LOCAL_AI_URL') or '').strip()
     if not is_private_local_ai_endpoint(endpoint):
@@ -1806,13 +1823,16 @@ def extract_location_with_local_ai(message_text, profile_location=''):
         return ''
     model = (os.environ.get('CRM_LOCAL_AI_MODEL') or 'qwen2.5:3b').strip()
     prompt = (
-        'Trích xuất nơi ở hoặc địa chỉ giao hàng được khách HÀNG nói rõ trong '
-        'đoạn chat tiếng Việt dưới đây. Không suy đoán. Không dùng quê quán. '
-        'Nếu chat chỉ có quận/huyện/xã mà hồ sơ có tỉnh/thành, được phép ghép '
-        'chúng. Chỉ trả JSON đúng một dòng theo mẫu {"location":""}. '
-        'Nếu không có địa chỉ/nơi ở rõ ràng, trả {"location":""}.\n\n'
+        'Bạn phân loại và chuẩn hóa KHU VỰC nơi khách hiện đang sống để giao cho nhân viên sale. '
+        'Chỉ cần tên xã/phường/quận/huyện/thành phố và tỉnh/thành, không lấy số nhà hay đường. '
+        'ƯU TIÊN nội dung khách tự nói rõ trong tin nhắn. Nếu tin nhắn không có nơi ở, '
+        'được dùng trường Vị trí hiện tại (Current city/location) trong hồ sơ Meta làm nguồn dự phòng. '
+        'Không dùng quê quán (hometown), nơi làm việc, trường học, nơi khách hỏi giá hoặc địa điểm công trình '
+        'của người khác để kết luận nơi khách sống. Không suy đoán khi dữ liệu không đủ. '
+        'Ví dụ Gia Viễn -> Gia Viễn, Ninh Bình; Củ Chi -> Củ Chi, TP.HCM; Hà Nội -> Hà Nội. '
+        'Chỉ trả JSON đúng một dòng theo mẫu {"location":""}; không có căn cứ thì trả chuỗi rỗng.\n\n'
         f'Vị trí hiện tại trên hồ sơ Meta (có thể trống): {profile_location[:300]}\n'
-        f'Nội dung chat của khách:\n{message_text[:12000]}'
+        f'Nội dung tin nhắn do khách gửi (có thể trống):\n{(message_text or "")[:12000]}'
     )
     payload = json.dumps({
         'model': model,

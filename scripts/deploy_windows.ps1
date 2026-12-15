@@ -78,10 +78,16 @@ function New-ProjectBackup {
         $archivePath = Join-Path $env:TEMP ('crmhay-backup-' + [guid]::NewGuid().ToString('N') + '.zip')
         try {
             & git -C $DeployPath archive --format=zip "--output=$archivePath" $revision
-            if ($LASTEXITCODE -ne 0) {
-                throw 'Could not archive the previously deployed revision.'
+            if ($LASTEXITCODE -eq 0) {
+                Expand-Archive -LiteralPath $archivePath -DestinationPath $Destination
             }
-            Expand-Archive -LiteralPath $archivePath -DestinationPath $Destination
+            else {
+                # Production checkouts may be shallow and no longer contain the
+                # previous commit object. Back up the actual deployed files
+                # rather than aborting a safe deployment for a missing Git tree.
+                Write-Warning 'Previous Git revision is unavailable locally; backing up deployed files instead.'
+                Invoke-ProjectCopy -Source $DeployPath -Destination $Destination
+            }
         }
         finally {
             if (Test-Path -LiteralPath $archivePath) {
