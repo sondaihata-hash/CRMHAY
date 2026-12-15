@@ -22,6 +22,7 @@ from app import (
     extract_location,
     extract_location_with_local_ai,
     normalize_location_name,
+    persist_customer_region_if_blank,
     get_facebook_page_sales_assignments,
     hanoi_local_date,
     import_facebook_messages,
@@ -1141,3 +1142,24 @@ def test_local_ai_can_use_meta_current_location_without_chat(monkeypatch):
     assert extract_location_with_local_ai(
         '', 'Sống ở Ung Hoa, Ha Son Binh, Vietnam',
     ) == 'Ứng Hòa, Hà Nội'
+
+
+
+def test_region_backfill_only_updates_blank_location():
+    customer = Customer(name='Blank region customer', location='')
+    assert persist_customer_region_if_blank(customer, 'Gia Viễn') is True
+    assert customer.location == 'Gia Viễn, Ninh Bình'
+
+
+def test_region_backfill_never_overwrites_existing_location():
+    customer = Customer(name='Manual region customer', location='Khách xác nhận: Hà Nội')
+    original_name = customer.name
+    assert persist_customer_region_if_blank(customer, 'Gia Viễn, Ninh Bình') is False
+    assert customer.location == 'Khách xác nhận: Hà Nội'
+    assert customer.name == original_name
+
+
+def test_region_backfill_ignores_empty_or_unknown_location():
+    customer = Customer(name='Unknown region customer', location=None)
+    assert persist_customer_region_if_blank(customer, '') is False
+    assert customer.location is None
