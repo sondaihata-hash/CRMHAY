@@ -115,10 +115,19 @@ xử lý, không giữ toàn bộ kết quả của cả lượt quét trong b�
 
 ### Tự động lấy nơi ở từ Messenger và AI local
 
-Khi đồng bộ, CRM ưu tiên nơi ở/địa chỉ được khách nói trong tin nhắn, sau đó
-mới dùng trường `location` ("Sống ở") mà Meta cấp qua API. Để bóc tách địa chỉ
-chi tiết hơn mà không gửi nội dung khách hàng ra dịch vụ bên ngoài, có thể chạy
-Ollama trong cùng máy/VPS và đặt:
+Khi đồng bộ, CRM ưu tiên khu vực khách tự nói trong tin nhắn. Nếu tin nhắn
+không có nơi ở, CRM có thể dùng trường `location` ("Sống ở") mà Meta cấp qua
+API làm nguồn dự phòng. AI local chỉ chuẩn hóa khu vực ngắn để giao Sale (ví dụ
+`Gia Viễn, Ninh Bình`, `Củ Chi, TP.HCM`, `Biên Hòa, Đồng Nai`), không lưu số
+nhà/đường. Không dùng trường quê quán, nơi làm việc hoặc trường học để suy ra
+nơi khách đang sống. Một số địa danh phổ biến được chuẩn hóa sẵn; địa danh khác
+được AI local xử lý khi có dữ liệu đầu vào. Để bật đọc trường "Sống ở" của Meta,
+cần bật `FACEBOOK_FETCH_PROFILE=true` và ứng dụng Meta/Page token phải được
+cấp quyền đọc thông tin hồ sơ tương ứng. Nếu Meta không cấp trường này, CRM sẽ
+giữ khu vực là chưa xác định thay vì đoán.
+
+Để bóc tách và chuẩn hóa khu vực bằng AI local mà không gửi nội dung khách hàng
+ra dịch vụ bên ngoài, có thể chạy Ollama trong cùng máy/VPS và đặt:
 
 ```text
 CRM_LOCAL_AI_URL=http://127.0.0.1:11434/api/generate
@@ -126,9 +135,10 @@ CRM_LOCAL_AI_MODEL=qwen2.5:3b
 FACEBOOK_FETCH_PROFILE=true
 ```
 
-`CRM_LOCAL_AI_URL` là tùy chọn. Khi có cấu hình này, CRM gửi phần chat của
-khách và trường "Sống ở" (nếu Meta trả về) tới Ollama local, yêu cầu chỉ trích
-xuất địa chỉ/nơi ở được nêu rõ. Kết quả hợp lệ được tự lưu vào `location`; nếu
+`CRM_LOCAL_AI_URL` là tùy chọn. Khi có cấu hình này, CRM gửi phần chat của khách và trường "Sống ở" (nếu Meta
+trả về) tới Ollama local, yêu cầu chỉ trả về khu vực nơi khách hiện đang sống.
+Nếu không có nội dung chat nhưng có trường "Sống ở", AI local vẫn được chạy để
+chuẩn hóa khu vực. Kết quả hợp lệ được tự lưu vào `location`; nếu
 AI không có kết quả hoặc không truy cập được, CRM vẫn tiếp tục đồng bộ bằng dữ
 liệu chat/API Meta sẵn có. Trường "Từ ..." (quê quán) không được dùng để chia
 khách.
