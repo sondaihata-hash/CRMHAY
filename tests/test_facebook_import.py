@@ -1793,6 +1793,45 @@ def test_sync_prefers_message_location_over_customer_profile_location():
     assert results[0]["location"] == "Hà Nội"
 
 
+def test_sync_uses_local_ai_location_extraction_with_profile_context():
+    import unittest.mock as mock
+    from app import fetch_managed_facebook_messages
+
+    page_id = 'PAGE_LOCAL_AI_LOCATION'
+    customer_id = 'CUSTOMER_LOCAL_AI_LOCATION'
+
+    def fake_fetch(endpoint, token, extra_params=None):
+        if endpoint == 'me/accounts':
+            return {'data': [{'id': page_id, 'name': 'My Page', 'access_token': 'tok'}]}
+        if endpoint == f'{page_id}/conversations':
+            return {'data': [{
+                'id': 'CONV_LOCAL_AI_LOCATION',
+                'participants': {'data': [
+                    {'id': page_id, 'name': 'My Page'},
+                    {'id': customer_id, 'name': 'Customer'},
+                ]},
+                'messages': {'data': [{
+                    'from': {'id': customer_id, 'name': 'Customer'},
+                    'message': 'Giao hàng giúp em ở xã Ninh Nhất nhé',
+                    'created_time': '2026-08-01T10:00:00+0000',
+                }]},
+            }], 'paging': {}}
+        if endpoint == customer_id:
+            return {'location': {'name': 'Ninh Bình'}}
+        return {}
+
+    with mock.patch('app.fetch_facebook_json', side_effect=fake_fetch), \
+         mock.patch('app.extract_location_with_local_ai', return_value='Xã Ninh Nhất, Ninh Bình') as extractor, \
+         mock.patch.dict('os.environ', {
+             'FACEBOOK_PAGE_ACCESS_TOKEN': 'tok',
+             'FACEBOOK_FETCH_PROFILE': 'true',
+         }, clear=False):
+        results = fetch_managed_facebook_messages(max_pages=1, max_conversations_per_page=10)
+
+    assert results[0]['location'] == 'Xã Ninh Nhất, Ninh Bình'
+    extractor.assert_called_once_with('Giao hàng giúp em ở xã Ninh Nhất nhé', 'Ninh Bình')
+
+
 def test_sync_counts_failed_profile_requests_against_api_limit():
     import unittest.mock as mock
     from app import MAX_API_CALLS_PER_SYNC, fetch_managed_facebook_messages

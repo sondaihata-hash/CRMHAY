@@ -40,6 +40,7 @@ except ImportError:  # Allows local development before optional worker deps inst
 import ast
 import csv
 import difflib
+import ipaddress
 import io
 import json
 import hashlib
@@ -1770,6 +1771,77 @@ def extract_location(text_value):
     return ''
 
 
+def local_ai_location_extraction_enabled():
+    """Return whether the optional, self-hosted location extractor is enabled."""
+    return bool((os.environ.get('CRM_LOCAL_AI_URL') or '').strip())
+
+
+def is_private_local_ai_endpoint(endpoint):
+    """Only permit a loopback/private-network AI service to receive chat text."""
+    try:
+        parsed = urlsplit(endpoint)
+        host = parsed.hostname or ''
+        if parsed.scheme not in {'http', 'https'}:
+            return False
+        if host.lower() == 'localhost':
+            return True
+        address = ipaddress.ip_address(host)
+        return address.is_loopback or address.is_private
+    except ValueError:
+        return False
+
+
+def extract_location_with_local_ai(message_text, profile_location=''):
+    """Extract an explicitly stated Vietnamese address with a local Ollama API.
+
+    The service is deliberately opt-in and expected to run on the same private
+    network as CRM. It must return JSON only; malformed, unavailable, or
+    speculative answers are ignored so imports remain reliable.
+    """
+    if not local_ai_location_extraction_enabled() or not message_text:
+        return ''
+    endpoint = (os.environ.get('CRM_LOCAL_AI_URL') or '').strip()
+    if not is_private_local_ai_endpoint(endpoint):
+        logger.warning('CRM_LOCAL_AI_URL must use a private/local HTTP(S) endpoint.')
+        return ''
+    model = (os.environ.get('CRM_LOCAL_AI_MODEL') or 'qwen2.5:3b').strip()
+    prompt = (
+        'Trích xuất nơi ở hoặc địa chỉ giao hàng được khách HÀNG nói rõ trong '
+        'đoạn chat tiếng Việt dưới đây. Không suy đoán. Không dùng quê quán. '
+        'Nếu chat chỉ có quận/huyện/xã mà hồ sơ có tỉnh/thành, được phép ghép '
+        'chúng. Chỉ trả JSON đúng một dòng theo mẫu {"location":""}. '
+        'Nếu không có địa chỉ/nơi ở rõ ràng, trả {"location":""}.\n\n'
+        f'Vị trí hiện tại trên hồ sơ Meta (có thể trống): {profile_location[:300]}\n'
+        f'Nội dung chat của khách:\n{message_text[:12000]}'
+    )
+    payload = json.dumps({
+        'model': model,
+        'prompt': prompt,
+        'stream': False,
+        'format': 'json',
+        'options': {'temperature': 0},
+    }).encode('utf-8')
+    try:
+        request_obj = Request(
+            endpoint, data=payload,
+            headers={'Content-Type': 'application/json', 'User-Agent': 'CRM-HAY/1.0'},
+        )
+        with urlopen(request_obj, timeout=15) as response:
+            result = json.loads(response.read().decode('utf-8'))
+        raw_response = result.get('response', '') if isinstance(result, dict) else ''
+        parsed = json.loads(raw_response) if isinstance(raw_response, str) else {}
+        location = parsed.get('location', '') if isinstance(parsed, dict) else ''
+        if not isinstance(location, str):
+            return ''
+        location = location.strip(' ,:-')
+        if not location or len(location) > 200:
+            return ''
+        return normalize_location_name(location)
+    except (HTTPError, URLError, ValueError, UnicodeDecodeError, json.JSONDecodeError, OSError):
+        logger.info('Local AI location extraction unavailable; continuing without it.')
+        return ''
+
+
 def build_customer_from_message(payload):
     message = payload.get('message') or payload.get('content') or payload.get('text') or ''
     raw_name = payload.get('name') or payload.get('customer_name') or payload.get('sender_name') or 'Khách hàng Facebook'
@@ -2766,6 +2838,9 @@ def upsert_facebook_inbox_conversation(
         if str((message.get('from') or {}).get('id') or '') != page_id
     )
     customer_location = extract_location(customer_message_text)
+    ai_customer_location = extract_location_with_local_ai(customer_message_text)
+    if ai_customer_location:
+        customer_location = ai_customer_location
     latest_phone, latest_phone_at = extract_latest_customer_phone(
         messages, page_id,
     )
@@ -3412,6 +3487,10 @@ def fetch_managed_facebook_messages(
                     if not phone:
                         phone = phone_numbers[0] if phone_numbers else ''
 
+                    # Prefer a precise address explicitly stated in the chat.
+                    # The deterministic parser provides a fast first pass; the
+                    # optional local AI receives the same chat plus the current
+                    # Meta profile location to resolve district/province details.
                     location = extract_location(combined_text) or ''
                     message_text = latest_customer_message.get('message') or latest_customer_message.get('story') or '[Hình ảnh/sticker]'
 
@@ -3453,6 +3532,12 @@ def fetch_managed_facebook_messages(
                             pass
                     if not location and profile_location:
                         location = normalize_location_name(profile_location)
+
+                    ai_location = extract_location_with_local_ai(
+                        combined_text, profile_location,
+                    )
+                    if ai_location:
+                        location = ai_location
 
                     message_count = len(messages)
 

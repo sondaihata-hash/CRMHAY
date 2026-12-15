@@ -113,6 +113,26 @@ mốc lần trước, rồi dừng; nếu Facebook không còn trả về mốc 
 thiết lập mốc mới. Mỗi hội thoại được nhập khách hàng và lưu cursor ngay sau khi
 xử lý, không giữ toàn bộ kết quả của cả lượt quét trong bộ nhớ.
 
+### Tự động lấy nơi ở từ Messenger và AI local
+
+Khi đồng bộ, CRM ưu tiên nơi ở/địa chỉ được khách nói trong tin nhắn, sau đó
+mới dùng trường `location` ("Sống ở") mà Meta cấp qua API. Để bóc tách địa chỉ
+chi tiết hơn mà không gửi nội dung khách hàng ra dịch vụ bên ngoài, có thể chạy
+Ollama trong cùng máy/VPS và đặt:
+
+```text
+CRM_LOCAL_AI_URL=http://127.0.0.1:11434/api/generate
+CRM_LOCAL_AI_MODEL=qwen2.5:3b
+FACEBOOK_FETCH_PROFILE=true
+```
+
+`CRM_LOCAL_AI_URL` là tùy chọn. Khi có cấu hình này, CRM gửi phần chat của
+khách và trường "Sống ở" (nếu Meta trả về) tới Ollama local, yêu cầu chỉ trích
+xuất địa chỉ/nơi ở được nêu rõ. Kết quả hợp lệ được tự lưu vào `location`; nếu
+AI không có kết quả hoặc không truy cập được, CRM vẫn tiếp tục đồng bộ bằng dữ
+liệu chat/API Meta sẵn có. Trường "Từ ..." (quê quán) không được dùng để chia
+khách.
+
 ### Tin nhắn Facebook Messenger trong hồ sơ khách hàng
 
 CRM hiển thị hội thoại Messenger trong hồ sơ của từng khách hàng; người dùng có
