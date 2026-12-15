@@ -137,7 +137,7 @@ ADMIN_ENDPOINTS = {
     'facebook_import_legacy', 'reminders', 'complete_reminder', 'audit_logs',
     'save_commission_sheet', 'sync_commission_sheet', 'map_commission_employee',
     'override_order_commission', 'save_facebook_webhook_settings',
-    'facebook_inbox_sync',
+    'facebook_inbox_sync', 'scan_customer_regions',
 }
 
 # Background sync state — single-worker safe
@@ -293,6 +293,17 @@ class SyncJob(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     started_at = db.Column(db.DateTime, nullable=True)
     finished_at = db.Column(db.DateTime, nullable=True)
+
+
+class CustomerRegionScanCursor(db.Model):
+    __tablename__ = 'customer_region_scan_cursor'
+    __table_args__ = (
+        db.UniqueConstraint('organization_id', name='uq_customer_region_scan_org'),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=False, index=True)
+    last_customer_id = db.Column(db.Integer, nullable=False, default=0)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
 class FacebookSyncCursor(db.Model):
@@ -8742,9 +8753,204 @@ def start_local_facebook_scheduler():
 
 
 if celery:
+    @celery.task(name='crmhay.customer_region_scan', bind=True, autoretry_for=(Exception,), retry_backoff=True, max_retries=2)
+    def customer_region_scan_task(self, job_id):
+        _run_customer_region_scan(job_id)
+
+
+if celery:
     @celery.task(name='crmhay.facebook_sync', bind=True, autoretry_for=(Exception,), retry_backoff=True, max_retries=3)
     def facebook_sync_task(self, job_id):
         _run_facebook_sync(job_id)
+
+
+def _run_customer_region_scan(job_id, batch_size=20, max_message_pages=5):
+    """Backfill only blank Customer.location values in bounded batches."""
+    with app.app_context():
+        job = SyncJob.query.filter_by(id=job_id).first()
+        if not job:
+            return
+        organization_id = job.organization_id
+        job.status = 'running'
+        job.started_at = datetime.utcnow()
+        job.message = 'Đang rà soát khách hàng chưa có khu vực...'
+        job.progress_message = job.message
+        db.session.commit()
+        cursor = CustomerRegionScanCursor.query.filter_by(
+            organization_id=organization_id,
+        ).first()
+        if cursor is None:
+            cursor = CustomerRegionScanCursor(organization_id=organization_id)
+            db.session.add(cursor)
+            db.session.commit()
+        try:
+            pages = get_facebook_inbox_pages()
+            pages_by_id = {str(p.get('id')): p for p in pages if p.get('id')}
+            total = Customer.query.filter(
+                Customer.organization_id == organization_id,
+                Customer.source == 'facebook',
+                db.or_(Customer.location.is_(None), Customer.location == ''),
+                Customer.conversation_id.isnot(None),
+                Customer.id > cursor.last_customer_id,
+            ).count()
+            job.progress_total = total
+            db.session.commit()
+            scanned = found = skipped = api_calls = 0
+            api_budget = min(get_facebook_api_call_limit(), 500)
+            while scanned < total and api_calls < api_budget:
+                batch = Customer.query.filter(
+                    Customer.organization_id == organization_id,
+                    Customer.source == 'facebook',
+                    db.or_(Customer.location.is_(None), Customer.location == ''),
+                    Customer.conversation_id.isnot(None),
+                    Customer.id > cursor.last_customer_id,
+                ).order_by(Customer.id.asc()).limit(batch_size).all()
+                if not batch:
+                    break
+                for customer in batch:
+                    cursor.last_customer_id = customer.id
+                    scanned += 1
+                    inbox = FacebookInboxConversation.query.filter_by(
+                        organization_id=organization_id, customer_id=customer.id,
+                    ).order_by(FacebookInboxConversation.updated_at.desc()).first()
+                    page = pages_by_id.get(str(inbox.page_id)) if inbox else None
+                    if not inbox or not page:
+                        skipped += 1
+                        continue
+                    token = page.get('access_token') or get_facebook_token()
+                    texts = []
+                    try:
+                        payload = fetch_facebook_json(
+                            f'{inbox.conversation_id}/messages', token,
+                            {'fields': 'id,from{id,name},message,created_time', 'limit': '100'},
+                        )
+                        api_calls += 1
+                        rows = payload.get('data') or []
+                        texts.extend(
+                            str(m.get('message') or '') for m in rows
+                            if str((m.get('from') or {}).get('id') or '') != str(inbox.page_id)
+                            and m.get('message')
+                        )
+                        next_url = (payload.get('paging') or {}).get('next')
+                        page_count = 1
+                        while next_url and page_count < max_message_pages and api_calls < api_budget:
+                            payload = fetch_facebook_json(next_url, token)
+                            api_calls += 1
+                            rows = payload.get('data') or []
+                            texts.extend(
+                                str(m.get('message') or '') for m in rows
+                                if str((m.get('from') or {}).get('id') or '') != str(inbox.page_id)
+                                and m.get('message')
+                            )
+                            next_url = (payload.get('paging') or {}).get('next')
+                            page_count += 1
+                    except (HTTPError, URLError, ValueError, KeyError) as exc:
+                        skipped += 1
+                        logger.warning('Messenger history scan failed for customer %s: %s', customer.id, exc)
+                        continue
+
+                    combined_text = '\n'.join(texts)
+                    location = extract_location(combined_text)
+                    profile_location = ''
+                    if not location and should_fetch_facebook_profiles() and customer.facebook_id and api_calls < api_budget:
+                        try:
+                            profile = fetch_facebook_json(
+                                customer.facebook_id, token, {'fields': 'location{name}'},
+                            )
+                            api_calls += 1
+                            value = profile.get('location') or {}
+                            profile_location = value.get('name', '') if isinstance(value, dict) else (value if isinstance(value, str) else '')
+                        except (HTTPError, URLError, ValueError, KeyError) as exc:
+                            logger.info('Meta location unavailable for customer %s: %s', customer.id, exc)
+                    if not location:
+                        location = extract_location_with_local_ai(combined_text, profile_location)
+                    if not location and profile_location:
+                        location = normalize_location_name(profile_location)
+                    db.session.refresh(customer)
+                    if location and not (customer.location or '').strip():
+                        customer.location = normalize_location_name(location)
+                        found += 1
+                    if scanned % 5 == 0:
+                        job.progress_current = scanned
+                        job.imported = found
+                        job.updated = skipped
+                        job.progress_message = f'Đã rà soát {scanned}/{total}; tìm được khu vực {found}; bỏ qua {skipped}.'
+                        job.message = job.progress_message
+                        db.session.commit()
+                    if api_calls >= api_budget:
+                        break
+                cursor.updated_at = datetime.utcnow()
+                db.session.commit()
+
+            remaining = Customer.query.filter(
+                Customer.organization_id == organization_id,
+                Customer.source == 'facebook',
+                db.or_(Customer.location.is_(None), Customer.location == ''),
+                Customer.conversation_id.isnot(None),
+                Customer.id > cursor.last_customer_id,
+            ).count()
+            job.progress_current = scanned
+            job.progress_total = max(total, scanned)
+            job.imported = found
+            job.updated = skipped
+            job.status = 'warning' if remaining or skipped else 'success'
+            job.message = f'Đã rà soát {scanned} khách; cập nhật khu vực {found}; bỏ qua {skipped}; còn {remaining} khách ở các đợt sau.'
+            job.progress_message = job.message[:300]
+            job.finished_at = datetime.utcnow()
+            db.session.commit()
+        except Exception as exc:
+            db.session.rollback()
+            job = SyncJob.query.filter_by(id=job_id).first()
+            if job:
+                job.status = 'error'
+                job.message = f'Quét khu vực khách hàng thất bại: {exc}'
+                job.progress_message = job.message[:300]
+                job.finished_at = datetime.utcnow()
+                db.session.commit()
+            logger.exception('Customer region backfill failed.')
+
+
+def start_customer_region_scan(organization_id):
+    if not get_facebook_token():
+        return None, False
+    active_job = SyncJob.query.filter(
+        SyncJob.organization_id == organization_id,
+        SyncJob.status.in_(('queued', 'running')),
+    ).first()
+    if active_job:
+        return active_job, False
+    cursor = CustomerRegionScanCursor.query.filter_by(organization_id=organization_id).first()
+    if cursor is None:
+        cursor = CustomerRegionScanCursor(organization_id=organization_id)
+        db.session.add(cursor)
+    else:
+        cursor.last_customer_id = 0
+        cursor.updated_at = datetime.utcnow()
+    job = SyncJob(
+        id=str(uuid.uuid4()), organization_id=organization_id,
+        status='queued', message='Đang xếp hàng rà soát khu vực khách hàng...',
+    )
+    db.session.add(job)
+    db.session.commit()
+    if celery:
+        customer_region_scan_task.delay(job.id)
+    else:
+        threading.Thread(target=_run_customer_region_scan, args=(job.id,), daemon=True).start()
+    return job, True
+
+
+@app.route('/customers/scan-regions', methods=['POST'])
+def scan_customer_regions():
+    job, started = start_customer_region_scan(active_organization_id())
+    if not job:
+        flash('Chưa cấu hình token Facebook hợp lệ.', 'danger')
+        return redirect(url_for('customers'))
+    flash(
+        'Đã bắt đầu rà soát khu vực khách hàng cũ.' if started
+        else 'Đang có tác vụ Facebook chạy. Vui lòng chờ hoàn tất.',
+        'success' if started else 'info',
+    )
+    return redirect(url_for('customers', sync_job=job.id))
 
 
 def start_facebook_customer_sync(organization_id):
