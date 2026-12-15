@@ -138,6 +138,17 @@ khi khởi động CRM và `scripts/serve_crm.py` tự đặt hai biến trên. 
 watchdog CRM đã được cấu hình chạy lúc đăng nhập/khởi động máy, AI local cũng
 tự khởi động cùng CRM. Không cần mở ứng dụng Ollama thủ công.
 
+### Lịch đồng bộ Messenger trên Render/Koyeb
+
+Các manifest `render.yaml` và `koyeb.yaml` bật
+`CRM_ENABLE_LOCAL_FACEBOOK_SCHEDULER=1` để chạy đồng bộ Messenger ban đầu
+và lịch đồng bộ mỗi 3 giờ. Cơ chế này dùng một thread trong tiến trình web,
+vì vậy chỉ chạy **một instance/replica CRM** cho mỗi database. Không bật biến
+này đồng thời trên nhiều replica vì có thể tạo các lượt đồng bộ trùng nhau.
+Nếu triển khai nhiều replica hoặc dùng Redis/Celery, cần triển khai một
+scheduler/worker chuyên biệt có khóa phân tán trước khi mở rộng; hiện tại
+ứng dụng chủ động không khởi chạy local scheduler khi Celery được cấu hình.
+
 ### Tin nhắn Facebook Messenger trong hồ sơ khách hàng
 
 CRM hiển thị hội thoại Messenger trong hồ sơ của từng khách hàng; người dùng có
