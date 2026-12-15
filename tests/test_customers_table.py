@@ -44,10 +44,20 @@ def test_customer_table_cells_follow_their_column_headers():
             admin.organization_id if admin and admin.organization_id
             else default_organization_id()
         )
+        sales = User(
+            username=f'table_sales_{suffix}',
+            full_name=f'Table Sales {suffix}',
+            password_hash='unused',
+            role='sales',
+            organization_id=organization_id,
+        )
+        db.session.add(sales)
+        db.session.flush()
         customer = Customer(
             name=f'Table Layout {suffix}',
             organization_id=organization_id,
             page_name=page_name,
+            assigned_user_id=sales.id,
             phone=phone,
             message_count=987654,
             last_message_date=datetime(2026, 1, 2, 3, 4),
@@ -57,6 +67,7 @@ def test_customer_table_cells_follow_their_column_headers():
         db.session.add(customer)
         db.session.commit()
         customer_id = customer.id
+        sales_id = sales.id
 
     try:
         response = client.get('/customers')
@@ -66,22 +77,27 @@ def test_customer_table_cells_follow_their_column_headers():
         parser.feed(page)
         row = next(
             row for row in parser.rows
-            if len(row) == 11 and phone in row[5]
+            if len(row) == 12 and phone in row[6]
         )
 
-        assert page.count('<col style="width:') == 11
-        assert 'min-width: 1646px' in page
+        assert page.count('<col style="width:') == 12
+        assert 'min-width: 1796px' in page
+        assert 'Sales phụ trách' in page
         assert page_name in row[4]
-        assert phone in row[5]
-        assert '987654' in row[6]
-        assert '02/01/2026' in row[7]
-        assert 'Facebook' in row[8]
-        assert '74' in row[9]
+        assert f'Table Sales {suffix}' in row[5]
+        assert phone in row[6]
+        assert '987654' in row[7]
+        assert '02/01/2026' in row[8]
+        assert 'Facebook' in row[9]
+        assert '74' in row[10]
     finally:
         with app.app_context():
             customer = db.session.get(Customer, customer_id)
             if customer:
                 db.session.delete(customer)
+            sales = db.session.get(User, sales_id)
+            if sales:
+                db.session.delete(sales)
             db.session.commit()
 
 
