@@ -187,6 +187,9 @@ def main():
     if os.name == "nt" and singleton is None:
         return
 
+    if not is_ollama_healthy():
+        start_ollama()
+
     server_process = None
     unhealthy_checks = 0
     server_started_at = None
