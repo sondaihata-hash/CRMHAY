@@ -8808,7 +8808,7 @@ def _run_customer_region_scan(job_id, batch_size=20, max_message_pages=5):
             db.session.commit()
             api_calls = 0
             api_budget = min(get_facebook_api_call_limit(), 500)
-            while scanned < total and api_calls < api_budget:
+            while api_calls < api_budget:
                 batch = Customer.query.filter(
                     Customer.organization_id == organization_id,
                     Customer.source == 'facebook',
