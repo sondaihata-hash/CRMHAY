@@ -26,6 +26,12 @@
 - Sửa tên ở cột "Tên Sales" trong danh sách tài khoản rồi bấm "Lưu tên".
 - Tên hiển thị được dùng trong các danh sách phân công; tên đăng nhập không thay đổi.
 
+### Luân phiên Sales nhận khách Hà Nội
+- Trong mục "Tài khoản Sales", chọn từ 2 Sales đang hoạt động trở lên ở phần "Luân phiên Sales nhận khách Hà Nội".
+- Mỗi ngày theo giờ Việt Nam, khách Facebook mới có thông tin vị trí Hà Nội được giao cho một Sales; ngày kế tiếp chuyển sang Sales tiếp theo trong danh sách.
+- Khách đã có trong CRM không bị chuyển. Khách thiếu vị trí Hà Nội tiếp tục theo cấu hình Sales của Page.
+- Có thể lưu lại nhóm để cập nhật hoặc tắt luân phiên; nếu thay đổi nhóm sau khi ngày hiện tại đã được phân công, nhóm mới bắt đầu từ ngày kế tiếp.
+
 ### Khóa/Mở khóa tài khoản
 1. Tìm sales trong danh sách
 2. Bấm "Khóa" nếu sales nghỉ việc

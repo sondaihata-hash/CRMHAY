@@ -318,6 +318,125 @@ def test_extract_location_normalizes_common_city_abbreviation():
     assert extract_location("Tôi ở TP.HCM, cần tư vấn") == "Hồ Chí Minh"
 
 
+def test_new_hanoi_facebook_customers_rotate_by_day_and_override_page_owner():
+    from app import (
+        Customer,
+        HanoiSalesDailyRotation,
+        Setting,
+        User,
+        db,
+        default_organization_id,
+        get_hanoi_daily_sales_user_id,
+        hanoi_local_date,
+        import_facebook_messages,
+        is_hanoi_location,
+        update_customer_facebook_phone_source,
+    )
+    from datetime import timedelta
+    from werkzeug.security import generate_password_hash
+
+    suffix = uuid.uuid4().hex
+    page_id = f'HANOI_PAGE_{suffix}'
+    facebook_ids = [f'HANOI_FB_{suffix}_{index}' for index in (1, 2)]
+    with app.app_context():
+        organization_id = default_organization_id()
+        sales_users = [
+            User(
+                username=f'hanoi_daily_{suffix}_{index}',
+                full_name=f'Hanoi Daily Sales {index}',
+                password_hash=generate_password_hash('SalesPass123!'),
+                role='sales',
+                organization_id=organization_id,
+            )
+            for index in (1, 2, 3)
+        ]
+        db.session.add_all(sales_users)
+        db.session.flush()
+        sales_ids = [user.id for user in sales_users]
+        today = hanoi_local_date()
+        tomorrow = today + timedelta(days=1)
+        setting = Setting(
+            organization_id=organization_id,
+            key='HANOI_SALES_DAILY_ROTATION',
+            value=json.dumps({
+                'user_ids': sales_ids[:2],
+                'start_date': today.isoformat(),
+            }),
+        )
+        db.session.add(setting)
+        db.session.commit()
+
+    messages = [{
+        'name': f'Hanoi customer {index}',
+        'facebook_id': facebook_ids[index - 1],
+        'conversation_id': f'HANOI_CONV_{suffix}_{index}',
+        'phone': f'09{uuid.uuid4().int % 100000000:08d}',
+        'location': 'Ha Noi',
+        'page_id': page_id,
+        'page_name': 'Hanoi Test Page',
+        'message': 'Tôi cần báo giá',
+        'message_count': 1,
+    } for index in (1, 2)]
+    try:
+        assert is_hanoi_location('Quận Cầu Giấy, Hà Nội')
+        assert is_hanoi_location('Ha Noi')
+        assert not is_hanoi_location('Hà Nam')
+
+        with app.app_context():
+            imported, updated = import_facebook_messages(
+                messages,
+                page_sales_assignments={page_id: sales_ids[2]},
+            )
+            customers = Customer.query.filter(
+                Customer.organization_id == organization_id,
+                Customer.facebook_id.in_(facebook_ids),
+            ).order_by(Customer.facebook_id).all()
+
+            assert (imported, updated) == (2, 0)
+            assert len(customers) == 2
+            assert {customer.assigned_user_id for customer in customers} == {
+                sales_ids[0],
+            }
+            assert all(customer.auto_assigned_page_id is None for customer in customers)
+            assert all(is_hanoi_location(customer.location) for customer in customers)
+            assert get_hanoi_daily_sales_user_id(
+                organization_id, today,
+            ) == sales_ids[0]
+            assert get_hanoi_daily_sales_user_id(
+                organization_id, tomorrow,
+            ) == sales_ids[1]
+
+            update_customer_facebook_phone_source(
+                customers[0],
+                page_id,
+                'Hanoi Test Page',
+                customers[0].phone,
+                datetime.utcnow() + timedelta(days=1),
+                {page_id: sales_ids[2]},
+            )
+            assert customers[0].assigned_user_id == sales_ids[0]
+            db.session.commit()
+    finally:
+        with app.app_context():
+            for customer in Customer.query.filter(
+                Customer.organization_id == organization_id,
+                Customer.facebook_id.in_(facebook_ids),
+            ).all():
+                db.session.delete(customer)
+            HanoiSalesDailyRotation.query.filter(
+                HanoiSalesDailyRotation.organization_id == organization_id,
+                HanoiSalesDailyRotation.rotation_date.in_([today, tomorrow]),
+            ).delete(synchronize_session=False)
+            Setting.query.filter_by(
+                organization_id=organization_id,
+                key='HANOI_SALES_DAILY_ROTATION',
+            ).delete(synchronize_session=False)
+            User.query.filter(User.id.in_(sales_ids)).delete(
+                synchronize_session=False,
+            )
+            db.session.commit()
+
+
 def test_extract_location_stops_at_request_after_attached_punctuation():
     assert extract_location("Mình ở Hà Nội,cần tư vấn") == "Hà Nội"
     assert extract_location("Mình ở Hà Nội.cần tư vấn") == "Hà Nội"

@@ -8,7 +8,7 @@ import werkzeug
 from flask import Flask, abort, g, has_app_context, render_template, request, redirect, url_for, flash, Response, send_file, session
 from flask_sqlalchemy import SQLAlchemy
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from sqlalchemy import Integer, String, cast, func, inspect, literal, text
 from sqlalchemy.orm import selectinload
@@ -258,6 +258,25 @@ class Setting(db.Model):
     key = db.Column(db.String(200), nullable=False)
     value = db.Column(db.Text, nullable=True)
     description = db.Column(db.String(400), nullable=True)
+
+
+class HanoiSalesDailyRotation(db.Model):
+    __tablename__ = 'hanoi_sales_daily_rotation'
+    __table_args__ = (
+        db.UniqueConstraint(
+            'organization_id', 'rotation_date',
+            name='uq_hanoi_sales_rotation_day',
+        ),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    organization_id = db.Column(
+        db.Integer, db.ForeignKey('organization.id'), nullable=False, index=True,
+    )
+    rotation_date = db.Column(db.Date, nullable=False, index=True)
+    sales_user_id = db.Column(
+        db.Integer, db.ForeignKey('user.id'), nullable=False, index=True,
+    )
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
 class SyncJob(db.Model):
@@ -1246,7 +1265,129 @@ def audit_logs():
 @app.route('/admin/users')
 @admin_required
 def users():
-    return render_template('users.html', users=visible_user_query().order_by(User.role, User.username).all())
+    organization_id = active_organization_id()
+    rotation_setting = Setting.query.filter_by(
+        organization_id=organization_id,
+        key=HANOI_SALES_ROTATION_SETTING_KEY,
+    ).first()
+    rotation_config = parse_hanoi_sales_rotation(rotation_setting)
+    rotation_users = visible_user_query().filter(
+        User.role == 'sales',
+        User.is_active.is_(True),
+    ).order_by(
+        func.coalesce(User.full_name, User.username),
+        User.username,
+    ).all()
+    return render_template(
+        'users.html',
+        users=visible_user_query().order_by(User.role, User.username).all(),
+        hanoi_rotation_sales=rotation_users,
+        hanoi_rotation_user_ids=(
+            rotation_config['user_ids'] if rotation_config else []
+        ),
+        hanoi_rotation_enabled=bool(
+            rotation_config and len(rotation_config['user_ids']) >= 2
+        ),
+        hanoi_rotation_start_date=(
+            rotation_config['start_date'] if rotation_config else None
+        ),
+    )
+
+
+@app.route('/admin/sales/hanoi-rotation', methods=['POST'])
+@admin_required
+def save_hanoi_sales_rotation():
+    organization_id = active_organization_id()
+    setting = Setting.query.filter_by(
+        organization_id=organization_id,
+        key=HANOI_SALES_ROTATION_SETTING_KEY,
+    ).with_for_update().first()
+    action = request.form.get('rotation_action') or 'save'
+    if action == 'disable':
+        if setting:
+            setting.value = json.dumps({
+                'user_ids': [],
+                'start_date': hanoi_local_date().isoformat(),
+            })
+        record_audit(
+            'sales.hanoi_rotation.disable',
+            'Setting',
+            setting.id if setting else None,
+            {'enabled': False},
+            organization_id=organization_id,
+        )
+        db.session.commit()
+        flash('Đã tắt luân phiên Sales Hà Nội.', 'success')
+        return redirect(url_for('users'))
+
+    raw_user_ids = request.form.getlist('hanoi_sales_user_ids')
+    if (
+        len(raw_user_ids) < 2
+        or len(raw_user_ids) > 20
+        or any(
+            not value.isascii() or not value.isdecimal() or len(value) > 10
+            for value in raw_user_ids
+        )
+    ):
+        flash('Chọn từ 2 đến 20 Sales đang hoạt động để luân phiên.', 'danger')
+        return redirect(url_for('users'))
+    user_ids = [int(value) for value in raw_user_ids]
+    if len(set(user_ids)) != len(user_ids):
+        flash('Danh sách Sales bị trùng. Vui lòng chọn lại.', 'danger')
+        return redirect(url_for('users'))
+    selected_users = visible_user_query().filter(
+        User.id.in_(user_ids),
+        User.role == 'sales',
+        User.is_active.is_(True),
+    ).all()
+    if len(selected_users) != len(user_ids):
+        flash('Có Sales không hợp lệ hoặc đã bị khóa. Vui lòng chọn lại.', 'danger')
+        return redirect(url_for('users'))
+
+    current_config = parse_hanoi_sales_rotation(setting)
+    same_roster = current_config and current_config['user_ids'] == user_ids
+    today = hanoi_local_date()
+    if same_roster:
+        start_date = current_config['start_date']
+    else:
+        todays_rotation = HanoiSalesDailyRotation.query.filter_by(
+            organization_id=organization_id,
+            rotation_date=today,
+        ).first()
+        start_date = today + timedelta(days=1) if todays_rotation else today
+    value = json.dumps({
+        'user_ids': user_ids,
+        'start_date': start_date.isoformat(),
+    })
+    if setting:
+        setting.value = value
+        setting.description = 'Sales luân phiên nhận khách Facebook mới tại Hà Nội'
+    else:
+        setting = Setting(
+            organization_id=organization_id,
+            key=HANOI_SALES_ROTATION_SETTING_KEY,
+            value=value,
+            description='Sales luân phiên nhận khách Facebook mới tại Hà Nội',
+        )
+        db.session.add(setting)
+        db.session.flush()
+    record_audit(
+        'sales.hanoi_rotation.update',
+        'Setting',
+        setting.id,
+        {
+            'user_ids': user_ids,
+            'start_date': start_date.isoformat(),
+        },
+        organization_id=organization_id,
+    )
+    db.session.commit()
+    flash(
+        f'Đã lưu nhóm Sales luân phiên Hà Nội, bắt đầu từ '
+        f'{start_date.strftime("%d/%m/%Y")}.',
+        'success',
+    )
+    return redirect(url_for('users'))
 
 
 @app.route('/admin/users/add', methods=['POST'])
@@ -1748,6 +1889,136 @@ def get_organization_setting_value(key, organization_id, default=None):
     return setting.value if setting and setting.value else default
 
 
+HANOI_SALES_ROTATION_SETTING_KEY = 'HANOI_SALES_DAILY_ROTATION'
+
+
+def hanoi_local_date():
+    return datetime.now(timezone(timedelta(hours=7))).date()
+
+
+def is_hanoi_location(location):
+    if not isinstance(location, str):
+        return False
+    normalized = unicodedata.normalize('NFKD', location or '')
+    normalized = ''.join(
+        character for character in normalized
+        if not unicodedata.combining(character)
+    ).casefold()
+    normalized = re.sub(r'[^a-z0-9]+', ' ', normalized).strip()
+    return bool(
+        re.search(r'(?<!\w)ha\s+noi(?!\w)', normalized)
+        or re.search(r'(?<!\w)hanoi(?!\w)', normalized)
+    )
+
+
+def parse_hanoi_sales_rotation(setting):
+    if not setting or not setting.value:
+        return None
+    try:
+        config = json.loads(setting.value)
+        raw_user_ids = config.get('user_ids')
+        start_date = date.fromisoformat(config.get('start_date') or '')
+    except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
+        logger.warning(
+            'Invalid Hanoi Sales rotation settings for organization %s.',
+            setting.organization_id,
+        )
+        return None
+    if not isinstance(raw_user_ids, list):
+        logger.warning(
+            'Invalid Hanoi Sales rotation roster for organization %s.',
+            setting.organization_id,
+        )
+        return None
+    user_ids = []
+    for raw_user_id in raw_user_ids:
+        if (
+            isinstance(raw_user_id, bool)
+            or not isinstance(raw_user_id, int)
+            or raw_user_id < 1
+            or raw_user_id in user_ids
+        ):
+            logger.warning(
+                'Invalid Hanoi Sales rotation roster for organization %s.',
+                setting.organization_id,
+            )
+            return None
+        user_ids.append(raw_user_id)
+    return {'user_ids': user_ids, 'start_date': start_date}
+
+
+def get_hanoi_daily_sales_user_id(organization_id, assignment_date=None):
+    setting = Setting.query.filter_by(
+        organization_id=organization_id,
+        key=HANOI_SALES_ROTATION_SETTING_KEY,
+    ).with_for_update().first()
+    config = parse_hanoi_sales_rotation(setting)
+    if not config or len(config['user_ids']) < 2:
+        return None
+
+    assignment_date = assignment_date or hanoi_local_date()
+    scheduled = HanoiSalesDailyRotation.query.filter_by(
+        organization_id=organization_id,
+        rotation_date=assignment_date,
+    ).with_for_update().first()
+    if scheduled:
+        scheduled_user = User.query.filter_by(
+            id=scheduled.sales_user_id,
+            organization_id=organization_id,
+            role='sales',
+            is_active=True,
+        ).first()
+        if scheduled_user:
+            return scheduled_user.id
+
+    if assignment_date < config['start_date']:
+        return None
+
+    active_users = User.query.filter(
+        User.organization_id == organization_id,
+        User.role == 'sales',
+        User.is_active.is_(True),
+        User.id.in_(config['user_ids']),
+    ).all()
+    active_ids = {user.id for user in active_users}
+    ordered_active_ids = [
+        user_id for user_id in config['user_ids'] if user_id in active_ids
+    ]
+    if not ordered_active_ids:
+        logger.warning(
+            'Hanoi Sales rotation has no active Sales for organization %s.',
+            organization_id,
+        )
+        return None
+
+    days_since_start = (assignment_date - config['start_date']).days
+    selected_user_id = ordered_active_ids[days_since_start % len(ordered_active_ids)]
+    if scheduled:
+        scheduled.sales_user_id = selected_user_id
+    else:
+        db.session.add(HanoiSalesDailyRotation(
+            organization_id=organization_id,
+            rotation_date=assignment_date,
+            sales_user_id=selected_user_id,
+        ))
+    db.session.flush()
+    return selected_user_id
+
+
+def facebook_new_customer_assignment(
+    organization_id, location, page_id, page_sales_assignments,
+):
+    if is_hanoi_location(location):
+        hanoi_sales_user_id = get_hanoi_daily_sales_user_id(organization_id)
+        if hanoi_sales_user_id:
+            return hanoi_sales_user_id, None
+    page_sales_user_id = page_sales_assignments.get(page_id)
+    return (
+        page_sales_user_id,
+        page_id if page_sales_user_id is not None else None,
+    )
+
+
 ORDER_COMPANY_SETTING_KEYS = {
     'company_name': 'ORDER_COMPANY_NAME',
     'company_bank_account': 'ORDER_COMPANY_BANK_ACCOUNT',
@@ -1909,11 +2180,12 @@ def update_customer_facebook_phone_source(
     customer.phone_source_page_id = page_id
     customer.phone_source_at = phone_source_at
     customer.page_name = page_name or customer.page_name
-    assign_customer_to_facebook_page(
-        customer,
-        page_id,
-        page_sales_assignments.get(page_id),
-    )
+    if customer.assigned_user_id is None or customer.auto_assigned_page_id:
+        assign_customer_to_facebook_page(
+            customer,
+            page_id,
+            page_sales_assignments.get(page_id),
+        )
     return True
 
 
@@ -1978,6 +2250,14 @@ def import_facebook_messages(messages, commit=True, page_sales_assignments=None)
             continue
 
         if customer is None:
+            assigned_user_id, auto_assigned_page_id = (
+                facebook_new_customer_assignment(
+                    active_organization_id(),
+                    payload['location'],
+                    page_id,
+                    page_sales_assignments,
+                )
+            )
             customer = Customer(
                 name=payload['name'],
                 organization_id=active_organization_id(),
@@ -1998,10 +2278,8 @@ def import_facebook_messages(messages, commit=True, page_sales_assignments=None)
                 source='facebook',
                 message_count=payload['message_count'],
                 tags=payload['tags'],
-                assigned_user_id=page_assigned_user_id,
-                auto_assigned_page_id=(
-                    page_id if page_assigned_user_id is not None else None
-                ),
+                assigned_user_id=assigned_user_id,
+                auto_assigned_page_id=auto_assigned_page_id,
                 phone_source_page_id=(
                     page_id if payload['phone'] and phone_source_at else None
                 ),
@@ -2482,6 +2760,12 @@ def upsert_facebook_inbox_conversation(
         return None
 
     messages = (raw_conversation.get('messages') or {}).get('data') or []
+    customer_message_text = '\n'.join(
+        str(message.get('message') or message.get('text') or '')
+        for message in messages
+        if str((message.get('from') or {}).get('id') or '') != page_id
+    )
+    customer_location = extract_location(customer_message_text)
     latest_phone, latest_phone_at = extract_latest_customer_phone(
         messages, page_id,
     )
@@ -2531,6 +2815,14 @@ def upsert_facebook_inbox_conversation(
         matched_by_phone = customer is not None
     previous_profile = None
     if customer is None and participant_id and latest_phone:
+        assigned_user_id, auto_assigned_page_id = (
+            facebook_new_customer_assignment(
+                organization_id,
+                customer_location,
+                page_id,
+                page_sales_assignments,
+            )
+        )
         customer = Customer(
             organization_id=organization_id,
             name=participant_name or 'Khách hàng Facebook',
@@ -2540,11 +2832,10 @@ def upsert_facebook_inbox_conversation(
             phone_source_page_id=page_id,
             phone_source_at=latest_phone_at,
             page_name=page_name,
+            location=customer_location or None,
             source='facebook',
-            assigned_user_id=page_sales_assignments.get(page_id),
-            auto_assigned_page_id=(
-                page_id if page_sales_assignments.get(page_id) is not None else None
-            ),
+            assigned_user_id=assigned_user_id,
+            auto_assigned_page_id=auto_assigned_page_id,
         )
         db.session.add(customer)
         db.session.flush()
@@ -6891,6 +7182,7 @@ def settings():
         organization_id=organization_id,
     ).filter(
         ~Setting.key.like('ORDER_COMPANY_%'),
+        Setting.key != HANOI_SALES_ROTATION_SETTING_KEY,
     ).order_by(Setting.key).all()
     facebook_secret_setting_ids = {
         item.id for item in items

@@ -12,6 +12,7 @@ from app import (
     FacebookInboxConversation,
     FacebookInboxMessage,
     FacebookInboxPage,
+    HanoiSalesDailyRotation,
     MessageLog,
     Setting,
     User,
@@ -19,7 +20,9 @@ from app import (
     db,
     default_organization_id,
     get_facebook_page_sales_assignments,
+    hanoi_local_date,
     import_facebook_messages,
+    process_facebook_webhook_message,
     sync_facebook_inbox,
 )
 from auth_helpers import csrf_token, login_admin
@@ -335,6 +338,96 @@ def test_facebook_inbox_sync_keeps_phone_less_threads_without_customer_rows(monk
             customer = db.session.get(Customer, customer_id)
             if customer:
                 db.session.delete(customer)
+            db.session.commit()
+
+
+def test_facebook_webhook_assigns_new_hanoi_customer_to_daily_sales():
+    suffix = uuid.uuid4().hex
+    page_id = f'HANOI_WEBHOOK_PAGE_{suffix}'
+    participant_id = f'HANOI_WEBHOOK_PSID_{suffix}'
+    message_id = f'HANOI_WEBHOOK_MESSAGE_{suffix}'
+    with app.app_context():
+        organization_id = default_organization_id()
+        sales_users = [
+            User(
+                username=f'hanoi_webhook_sales_{suffix}_{index}',
+                full_name=f'Hanoi Webhook Sales {index}',
+                password_hash=generate_password_hash('SalesPass123!'),
+                role='sales',
+                organization_id=organization_id,
+            )
+            for index in (1, 2, 3)
+        ]
+        db.session.add_all(sales_users)
+        db.session.flush()
+        sales_ids = [user.id for user in sales_users]
+        today = hanoi_local_date()
+        db.session.add(Setting(
+            organization_id=organization_id,
+            key='HANOI_SALES_DAILY_ROTATION',
+            value=json.dumps({
+                'user_ids': sales_ids[:2],
+                'start_date': today.isoformat(),
+            }),
+        ))
+        db.session.commit()
+
+    try:
+        with app.app_context():
+            process_facebook_webhook_message(
+                organization_id,
+                {'id': page_id, 'name': 'Hanoi Webhook Page'},
+                {
+                    'sender': {'id': participant_id},
+                    'recipient': {'id': page_id},
+                    'timestamp': int(datetime.utcnow().timestamp() * 1000),
+                    'message': {
+                        'mid': message_id,
+                        'text': 'Mình ở Hà Nội, số điện thoại 0912345678',
+                    },
+                },
+                page_sales_assignments={page_id: sales_ids[2]},
+            )
+            db.session.commit()
+            customer = Customer.query.filter_by(
+                organization_id=organization_id,
+                facebook_id=participant_id,
+            ).one()
+            assert customer.location == 'Hà Nội'
+            assert customer.assigned_user_id == sales_ids[0]
+            assert customer.auto_assigned_page_id is None
+            assert FacebookInboxMessage.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+                external_message_id=message_id,
+            ).count() == 1
+    finally:
+        with app.app_context():
+            FacebookInboxMessage.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+            ).delete(synchronize_session=False)
+            FacebookInboxConversation.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+            ).delete(synchronize_session=False)
+            customer = Customer.query.filter_by(
+                organization_id=organization_id,
+                facebook_id=participant_id,
+            ).first()
+            if customer:
+                db.session.delete(customer)
+            HanoiSalesDailyRotation.query.filter_by(
+                organization_id=organization_id,
+                rotation_date=today,
+            ).delete(synchronize_session=False)
+            Setting.query.filter_by(
+                organization_id=organization_id,
+                key='HANOI_SALES_DAILY_ROTATION',
+            ).delete(synchronize_session=False)
+            User.query.filter(User.id.in_(sales_ids)).delete(
+                synchronize_session=False,
+            )
             db.session.commit()
 
 

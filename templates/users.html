@@ -13,6 +13,39 @@
       <div class="col-md-2 d-grid"><button class="btn primary-btn" type="submit">Tạo Sales</button></div>
     </form>
   </section>
+  <section class="panel p-3 p-md-4 mb-4">
+    <h2 class="section-title mb-2">Luân phiên Sales nhận khách Hà Nội</h2>
+    <p class="text-secondary mb-3">
+      Chọn ít nhất 2 Sales. Mỗi ngày, khách Facebook mới có địa điểm Hà Nội sẽ được giao cho một Sales; ngày kế tiếp chuyển sang Sales tiếp theo theo thứ tự danh sách. Khách hiện có không bị chuyển. Khách thiếu địa điểm tiếp tục theo cấu hình Page.
+      {% if hanoi_rotation_enabled %}
+        <span class="d-block mt-1">Đang bật{% if hanoi_rotation_start_date %}, bắt đầu từ {{ hanoi_rotation_start_date.strftime('%d/%m/%Y') }}{% endif %}.</span>
+      {% else %}
+        <span class="d-block mt-1">Chưa bật; hiện tại vẫn dùng Sales được gán cho từng Page.</span>
+      {% endif %}
+    </p>
+    <form action="{{ url_for('save_hanoi_sales_rotation') }}" method="post">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-2 mb-3">
+        {% for sales_user in hanoi_rotation_sales %}
+          <div class="col">
+            <label class="form-check border rounded p-2 ps-5 h-100">
+              <input class="form-check-input" type="checkbox" name="hanoi_sales_user_ids" value="{{ sales_user.id }}" {% if sales_user.id in hanoi_rotation_user_ids %}checked{% endif %}>
+              <span class="form-check-label fw-semibold">{{ sales_user.full_name or sales_user.username }}</span>
+              <small class="d-block text-secondary">{{ sales_user.username }}</small>
+            </label>
+          </div>
+        {% else %}
+          <div class="col text-secondary">Chưa có Sales đang hoạt động.</div>
+        {% endfor %}
+      </div>
+      <div class="d-flex flex-wrap gap-2">
+        <button class="btn primary-btn" type="submit" name="rotation_action" value="save">Lưu nhóm luân phiên</button>
+        {% if hanoi_rotation_enabled %}
+          <button class="btn btn-outline-secondary" type="submit" name="rotation_action" value="disable">Tắt luân phiên</button>
+        {% endif %}
+      </div>
+    </form>
+  </section>
   <section class="panel table-card">
     <div class="customer-list-toolbar"><span>Danh sách tài khoản</span><span class="text-secondary">Sales chỉ thấy khách được giao</span></div>
     <div class="table-responsive"><table class="table mb-0 align-middle"><thead><tr><th>Tên Sales</th><th>Tên đăng nhập</th><th>Vai trò</th><th>Trạng thái</th><th>Lần đăng nhập cuối</th><th></th></tr></thead><tbody>

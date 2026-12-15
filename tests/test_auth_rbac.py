@@ -1,4 +1,5 @@
 import uuid
+import json
 
 from sqlalchemy import create_engine, inspect, text
 
@@ -72,6 +73,89 @@ def test_user_migration_adds_full_name_to_legacy_table():
     assert 'full_name' in {
         column['name'] for column in inspect(engine).get_columns('user')
     }
+
+
+def test_admin_can_configure_hanoi_daily_sales_rotation():
+    from app import (
+        AuditLog,
+        HANOI_SALES_ROTATION_SETTING_KEY,
+        Setting,
+        default_organization_id,
+        hanoi_local_date,
+    )
+
+    suffix = uuid.uuid4().hex
+    with app.app_context():
+        organization_id = default_organization_id()
+        sales_users = [
+            User(
+                username=f'hanoi_rotation_{suffix}_{index}',
+                full_name=f'Hanoi Sales {index}',
+                password_hash=generate_password_hash('SalesPass123!'),
+                role='sales',
+                organization_id=organization_id,
+            )
+            for index in (1, 2)
+        ]
+        db.session.add_all(sales_users)
+        db.session.commit()
+        sales_ids = [user.id for user in sales_users]
+
+    client = login_admin(app.test_client())
+    token = csrf_token(client, '/admin/users')
+    try:
+        response = client.post(
+            '/admin/sales/hanoi-rotation',
+            data={
+                '_csrf_token': token,
+                'hanoi_sales_user_ids': [str(user_id) for user_id in sales_ids],
+                'rotation_action': 'save',
+            },
+        )
+        assert response.status_code == 302
+        with app.app_context():
+            setting = Setting.query.filter_by(
+                organization_id=organization_id,
+                key=HANOI_SALES_ROTATION_SETTING_KEY,
+            ).one()
+            config = json.loads(setting.value)
+            assert config['user_ids'] == sales_ids
+            assert config['start_date'] == hanoi_local_date().isoformat()
+
+        page = client.get('/admin/users')
+        assert page.status_code == 200
+        html = page.get_data(as_text=True)
+        assert 'Mỗi ngày, khách Facebook mới' in html
+        assert all(
+            f'value="{user_id}" checked' in html for user_id in sales_ids
+        )
+
+        disabled = client.post(
+            '/admin/sales/hanoi-rotation',
+            data={'_csrf_token': token, 'rotation_action': 'disable'},
+        )
+        assert disabled.status_code == 302
+        with app.app_context():
+            setting = Setting.query.filter_by(
+                organization_id=organization_id,
+                key=HANOI_SALES_ROTATION_SETTING_KEY,
+            ).one()
+            config = json.loads(setting.value)
+            assert config['user_ids'] == []
+    finally:
+        with app.app_context():
+            AuditLog.query.filter(
+                AuditLog.organization_id == organization_id,
+                AuditLog.action.like('sales.hanoi_rotation.%'),
+            ).delete(synchronize_session=False)
+            Setting.query.filter_by(
+                organization_id=organization_id,
+                key=HANOI_SALES_ROTATION_SETTING_KEY,
+            ).delete(synchronize_session=False)
+            User.query.filter(
+                User.id.in_(sales_ids),
+            ).delete(synchronize_session=False)
+            db.session.commit()
 
 
 def test_protected_routes_require_login():
