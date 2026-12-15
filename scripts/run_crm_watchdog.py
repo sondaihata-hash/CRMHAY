@@ -89,6 +89,17 @@ def start_ollama():
         | getattr(subprocess, "DETACHED_PROCESS", 0)
         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     )
+    ollama_env = os.environ.copy()
+    configured_models_dir = ollama_env.get('OLLAMA_MODELS')
+    if configured_models_dir and not Path(configured_models_dir).is_dir():
+        fallback_models_dir = Path(
+            ollama_env.get('LOCALAPPDATA', str(Path.home() / 'AppData' / 'Local'))
+        ) / 'Ollama' / 'models'
+        fallback_models_dir.mkdir(parents=True, exist_ok=True)
+        ollama_env['OLLAMA_MODELS'] = str(fallback_models_dir)
+        write_log(
+            f'Ignoring unavailable OLLAMA_MODELS path; using {fallback_models_dir}.'
+        )
     with OLLAMA_LOG.open("a", encoding="utf-8") as log_file:
         try:
             process = subprocess.Popen(
@@ -98,6 +109,7 @@ def start_ollama():
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
                 creationflags=creation_flags,
+                env=ollama_env,
             )
         except OSError as error:
             write_log(f"Could not start Ollama: {type(error).__name__}.")
