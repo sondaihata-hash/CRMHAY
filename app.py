@@ -8764,6 +8764,14 @@ if celery:
         _run_facebook_sync(job_id)
 
 
+def persist_customer_region_if_blank(customer, location):
+    """Write only an empty location field; preserve every existing CRM field."""
+    if not customer or not location or (customer.location or '').strip():
+        return False
+    customer.location = normalize_location_name(location)
+    return bool(customer.location)
+
+
 def _run_customer_region_scan(job_id, batch_size=20, max_message_pages=5):
     """Backfill only blank Customer.location values in bounded batches."""
     with app.app_context():
@@ -8867,8 +8875,7 @@ def _run_customer_region_scan(job_id, batch_size=20, max_message_pages=5):
                     if not location and profile_location:
                         location = normalize_location_name(profile_location)
                     db.session.refresh(customer)
-                    if location and not (customer.location or '').strip():
-                        customer.location = normalize_location_name(location)
+                    if persist_customer_region_if_blank(customer, location):
                         found += 1
                     if scanned % 5 == 0:
                         job.progress_current = scanned
