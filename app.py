@@ -8915,10 +8915,10 @@ def _run_customer_region_scan(job_id, batch_size=20, max_message_pages=5):
                 job.progress_message = job.message[:300]
                 db.session.commit()
                 if celery:
-                    customer_region_scan_task.apply_async(args=[job_id], countdown=5)
+                    customer_region_scan_task.apply_async(args=[job_id], countdown=30)
                 else:
                     continuation = threading.Timer(
-                        5, _run_customer_region_scan, args=(job_id,),
+                        30, _run_customer_region_scan, args=(job_id,),
                     )
                     continuation.daemon = True
                     continuation.start()
