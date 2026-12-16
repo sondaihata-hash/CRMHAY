@@ -8525,6 +8525,20 @@ def _run_facebook_inbox_sync(job_id, requested_page_id=None):
                 job.message = f'Đã đồng bộ {imported} hội thoại từ {len(pages)} Page.'
                 job.progress_message = job.message
                 job.finished_at = datetime.utcnow()
+                setting = Setting.query.filter_by(
+                    organization_id=organization_id,
+                    key='FACEBOOK_LAST_INBOX_SYNC_AT',
+                ).first()
+                timestamp = datetime.utcnow().isoformat()
+                if setting:
+                    setting.value = timestamp
+                else:
+                    db.session.add(Setting(
+                        organization_id=organization_id,
+                        key='FACEBOOK_LAST_INBOX_SYNC_AT',
+                        value=timestamp,
+                        description='Thời điểm đồng bộ hộp thư Messenger thành công gần nhất',
+                    ))
                 db.session.commit()
         except Exception as exc:
             logger.exception('Messenger inbox background sync failed.')
