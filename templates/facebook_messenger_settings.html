@@ -128,8 +128,36 @@
           if (!response.ok) {
             throw new Error(result.error || `Lỗi máy chủ (${response.status}).`);
           }
-          status.className = 'small text-success';
-          status.textContent = `Đã đồng bộ ${result.imported} hội thoại từ ${result.pages.length} Page.`;
+          if (!result.job_id) {
+            throw new Error('Máy chủ chưa tạo được tác vụ đồng bộ.');
+          }
+          status.textContent = 'Đã nhận yêu cầu. Đang đồng bộ trong nền...';
+          const deadline = Date.now() + 15 * 60 * 1000;
+          while (Date.now() < deadline) {
+            await new Promise((resolve) => window.setTimeout(resolve, 2500));
+            const progressResponse = await fetch(
+              `/customers/sync-facebook/status?job_id=${encodeURIComponent(result.job_id)}`,
+              {headers: {'Accept': 'application/json'}}
+            );
+            const progress = await progressResponse.json().catch(() => ({}));
+            if (!progressResponse.ok) {
+              throw new Error(progress.error || 'Không đọc được tiến độ đồng bộ.');
+            }
+            if (progress.running) {
+              status.textContent = progress.progress_message || progress.message || 'Đang đồng bộ...';
+              continue;
+            }
+            if (progress.result === 'success') {
+              status.className = 'small text-success';
+              status.textContent = progress.message || 'Đồng bộ Messenger hoàn tất.';
+              return;
+            }
+            if (progress.result === 'error') {
+              throw new Error(progress.message || 'Đồng bộ Messenger thất bại.');
+            }
+          }
+          status.className = 'small text-warning';
+          status.textContent = 'Tác vụ vẫn đang chạy trên máy chủ. Bạn có thể quay lại sau để kiểm tra.';
         } catch (error) {
           status.className = 'small text-danger';
           status.textContent = error.message || 'Không thể đồng bộ Messenger.';
