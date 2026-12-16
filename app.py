@@ -7469,7 +7469,10 @@ def facebook_messenger_monitor_status():
     )
     inbox_job = SyncJob.query.filter(
         SyncJob.organization_id == organization_id,
-        SyncJob.message.like('%Messenger%'),
+        db.or_(
+            SyncJob.message.like('%Messenger%'),
+            SyncJob.message.like('%hội thoại%'),
+        ),
     ).order_by(SyncJob.created_at.desc()).first()
     last_webhook = Setting.query.filter_by(
         organization_id=organization_id,
