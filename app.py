@@ -8651,6 +8651,21 @@ def facebook_webhook():
                     event,
                     page_sales_assignments=page_sales_assignments[organization_id],
                 )
+    timestamp = datetime.utcnow().isoformat()
+    for organization_id in valid_organizations:
+        setting = Setting.query.filter_by(
+            organization_id=organization_id,
+            key='FACEBOOK_LAST_WEBHOOK_AT',
+        ).first()
+        if setting:
+            setting.value = timestamp
+        else:
+            db.session.add(Setting(
+                organization_id=organization_id,
+                key='FACEBOOK_LAST_WEBHOOK_AT',
+                value=timestamp,
+                description='Thời điểm nhận webhook Facebook hợp lệ gần nhất',
+            ))
     db.session.commit()
     return 'EVENT_RECEIVED', 200
 
