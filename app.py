@@ -2905,14 +2905,16 @@ def upsert_facebook_inbox_conversation(
             organization_id=organization_id,
             facebook_id=participant_id,
         ).first()
-        if existing_customer and (existing_customer.phone or latest_phone):
+        # A Facebook-scoped participant ID (PSID) is a stable identity
+        # for this Page conversation. Do not require a phone number to link it.
+        if existing_customer:
             customer = existing_customer
     if customer is None and inbox_conversation and inbox_conversation.customer_id:
         existing_customer = Customer.query.filter_by(
             id=inbox_conversation.customer_id,
             organization_id=organization_id,
         ).first()
-        if existing_customer and (existing_customer.phone or latest_phone):
+        if existing_customer:
             customer = existing_customer
     if customer is None and latest_phone:
         customer = find_facebook_customer_by_phone(
@@ -8719,21 +8721,35 @@ _local_facebook_scheduler_started = False
 
 
 def _local_facebook_scheduler_loop():
+    """Keep Messenger inbox current; use webhooks for near-real-time delivery
+    and a bounded five-minute API sync as a recovery path.
+    """
+    inbox_interval = max(
+        60,
+        int(os.environ.get('CRM_FACEBOOK_INBOX_SYNC_INTERVAL_SECONDS', '300')),
+    )
+    next_full_sync = next_local_facebook_sync_time()
     try:
         run_scheduled_facebook_inbox_sync()
     except Exception:
         logger.exception('Initial Messenger inbox sync could not start.')
 
     while True:
-        next_run = next_local_facebook_sync_time()
-        delay = max((next_run - datetime.now()).total_seconds(), 0)
-        logger.info('Next scheduled Facebook sync at %s local time.', next_run.isoformat())
-        time.sleep(delay)
+        now = datetime.now()
+        if now >= next_full_sync:
+            try:
+                run_scheduled_facebook_sync()
+            except Exception:
+                logger.exception('Scheduled Facebook customer sync could not start.')
+            next_full_sync = next_local_facebook_sync_time(datetime.now())
         try:
-            run_scheduled_facebook_sync()
             run_scheduled_facebook_inbox_sync()
         except Exception:
-            logger.exception('Scheduled Facebook or Messenger sync could not start.')
+            logger.exception('Scheduled Messenger inbox sync could not start.')
+        delay_to_full_sync = max(
+            (next_full_sync - datetime.now()).total_seconds(), 1,
+        )
+        time.sleep(min(inbox_interval, delay_to_full_sync))
 
 
 def start_local_facebook_scheduler():
