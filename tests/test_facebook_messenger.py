@@ -28,6 +28,7 @@ from app import (
     import_facebook_messages,
     process_facebook_webhook_message,
     sync_facebook_inbox,
+    upsert_facebook_inbox_conversation,
 )
 from auth_helpers import csrf_token, login_admin
 from werkzeug.security import generate_password_hash
@@ -114,6 +115,34 @@ def cleanup_inbox_fixture(fixture):
         if sales:
             db.session.delete(sales)
         db.session.commit()
+
+
+
+def test_inbox_links_existing_facebook_customer_without_phone():
+    fixture = create_inbox_fixture()
+    try:
+        with app.app_context():
+            customer = db.session.get(Customer, fixture['customer_id'])
+            assert not customer.phone
+            conversation = upsert_facebook_inbox_conversation(
+                fixture['organization_id'],
+                {
+                    'id': fixture['page_id'],
+                    'name': fixture['page_name'],
+                },
+                {
+                    'id': f"CONV_{uuid.uuid4().hex}",
+                    'participants': {'data': [
+                        {'id': fixture['page_id'], 'name': fixture['page_name']},
+                        {'id': fixture['participant_id'], 'name': customer.name},
+                    ]},
+                    'messages': {'data': []},
+                },
+            )
+            assert conversation is not None
+            assert conversation.customer_id == customer.id
+    finally:
+        cleanup_inbox_fixture(fixture)
 
 
 def test_messages_route_opens_inbox_and_adds_navigation_link():
