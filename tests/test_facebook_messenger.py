@@ -155,7 +155,7 @@ def test_messages_route_opens_inbox_and_adds_navigation_link():
     html = response.get_data(as_text=True)
     assert 'Facebook Messenger' in html
     assert 'messengerUnreadBadge' in html
-    assert 'Tự động đồng bộ' in html
+    assert 'Tự động cập nhật' in html
     assert 'inbox-sync' not in html
     navigation = html.split(
         '<ul class="navbar-nav me-auto mb-2 mb-lg-0">', 1,
