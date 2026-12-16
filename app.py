@@ -8405,14 +8405,77 @@ def facebook_inbox_sync():
     if requested_page_id is not None and not isinstance(requested_page_id, str):
         return {'error': 'Page ID không hợp lệ.'}, 400
     requested_page_id = (requested_page_id or '').strip() or None
+    organization_id = active_organization_id()
+    active_job = SyncJob.query.filter(
+        SyncJob.organization_id == organization_id,
+        SyncJob.status.in_(('queued', 'running')),
+        SyncJob.message.like('Đồng bộ hộp thư Messenger%'),
+    ).first()
+    if active_job:
+        return {'job_id': active_job.id, 'message': 'Đang có tác vụ đồng bộ hộp thư Messenger.'}, 202
+    job = SyncJob(
+        id=str(uuid.uuid4()),
+        organization_id=organization_id,
+        status='queued',
+        message='Đồng bộ hộp thư Messenger đang chờ xử lý...',
+    )
+    db.session.add(job)
+    db.session.commit()
     try:
-        imported, pages = sync_facebook_inbox(
-            active_organization_id(), requested_page_id,
-        )
-    except (HTTPError, URLError, ValueError) as exc:
-        db.session.rollback()
-        return {'error': str(exc)}, 502
-    return {'imported': imported, 'pages': pages}
+        if celery:
+            facebook_inbox_sync_task.delay(job.id, requested_page_id)
+        else:
+            threading.Thread(
+                target=_run_facebook_inbox_sync,
+                args=(job.id, requested_page_id),
+                name='facebook-inbox-sync',
+                daemon=True,
+            ).start()
+    except Exception:
+        logger.exception('Could not queue Messenger inbox sync.')
+        job.status = 'error'
+        job.message = 'Không thể khởi chạy tác vụ đồng bộ Messenger.'
+        job.finished_at = datetime.utcnow()
+        db.session.commit()
+        return {'error': job.message}, 503
+    return {'job_id': job.id, 'message': 'Đã đưa tác vụ đồng bộ Messenger vào hàng đợi.'}, 202
+
+
+def _run_facebook_inbox_sync(job_id, requested_page_id=None):
+    with app.app_context():
+        job = SyncJob.query.filter_by(id=job_id).first()
+        if not job:
+            return
+        organization_id = job.organization_id
+        g.organization_id = organization_id
+        job.status = 'running'
+        job.started_at = job.started_at or datetime.utcnow()
+        job.message = 'Đang tải hội thoại và tin nhắn từ Facebook...'
+        job.progress_message = job.message
+        db.session.commit()
+        try:
+            imported, pages = sync_facebook_inbox(organization_id, requested_page_id)
+            job = SyncJob.query.filter_by(id=job_id).first()
+            if job:
+                job.status = 'success'
+                job.imported = imported
+                job.updated = len(pages)
+                job.message = f'Đã đồng bộ {imported} hội thoại từ {len(pages)} Page.'
+                job.progress_message = job.message
+                job.finished_at = datetime.utcnow()
+                db.session.commit()
+        except Exception as exc:
+            logger.exception('Messenger inbox background sync failed.')
+            db.session.rollback()
+            job = SyncJob.query.filter_by(id=job_id).first()
+            if job:
+                job.status = 'error'
+                job.message = f'Đồng bộ Messenger thất bại: {exc}'
+                job.progress_message = job.message[:300]
+                job.finished_at = datetime.utcnow()
+                db.session.commit()
+
+
 
 
 @app.route('/webhooks/facebook', methods=['GET', 'POST'])
@@ -8721,9 +8784,6 @@ _local_facebook_scheduler_started = False
 
 
 def _local_facebook_scheduler_loop():
-    """Keep Messenger inbox current; use webhooks for near-real-time delivery
-    and a bounded five-minute API sync as a recovery path.
-    """
     inbox_interval = max(
         60,
         int(os.environ.get('CRM_FACEBOOK_INBOX_SYNC_INTERVAL_SECONDS', '300')),
@@ -8732,7 +8792,7 @@ def _local_facebook_scheduler_loop():
     try:
         run_scheduled_facebook_inbox_sync()
     except Exception:
-        logger.exception('Initial Messenger inbox sync could not start.')
+        logger.exception('Initial Messenger inbox sync failed.')
 
     while True:
         now = datetime.now()
@@ -8740,15 +8800,13 @@ def _local_facebook_scheduler_loop():
             try:
                 run_scheduled_facebook_sync()
             except Exception:
-                logger.exception('Scheduled Facebook customer sync could not start.')
+                logger.exception('Scheduled Facebook customer sync failed.')
             next_full_sync = next_local_facebook_sync_time(datetime.now())
         try:
             run_scheduled_facebook_inbox_sync()
         except Exception:
-            logger.exception('Scheduled Messenger inbox sync could not start.')
-        delay_to_full_sync = max(
-            (next_full_sync - datetime.now()).total_seconds(), 1,
-        )
+            logger.exception('Scheduled Messenger inbox sync failed.')
+        delay_to_full_sync = max((next_full_sync - datetime.now()).total_seconds(), 1)
         time.sleep(min(inbox_interval, delay_to_full_sync))
 
 
@@ -8766,6 +8824,12 @@ def start_local_facebook_scheduler():
         )
         scheduler_thread.start()
         _local_facebook_scheduler_started = True
+
+
+if celery:
+    @celery.task(name='crmhay.facebook_inbox_sync', bind=True, autoretry_for=(Exception,), retry_backoff=True, max_retries=2)
+    def facebook_inbox_sync_task(self, job_id, requested_page_id=None):
+        _run_facebook_inbox_sync(job_id, requested_page_id)
 
 
 if celery:
