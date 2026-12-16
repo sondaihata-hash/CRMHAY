@@ -145,6 +145,28 @@ def test_inbox_links_existing_facebook_customer_without_phone():
         cleanup_inbox_fixture(fixture)
 
 
+
+def test_facebook_monitor_dashboard_reports_database_counts():
+    fixture = create_inbox_fixture()
+    try:
+        client = login_admin(app.test_client())
+        page = client.get('/messages/monitor')
+        assert page.status_code == 200
+        assert 'Trung tâm giám sát Facebook' in page.get_data(as_text=True)
+
+        response = client.get('/api/messages/monitor/status')
+        assert response.status_code == 200
+        payload = response.get_json()
+        assert payload['page_count'] >= 1
+        assert payload['conversation_count'] >= 1
+        assert isinstance(payload['message_count'], int)
+        assert 'token_configured' in payload
+        assert 'app_secret_configured' in payload
+        assert 'verify_token_configured' in payload
+    finally:
+        cleanup_inbox_fixture(fixture)
+
+
 def test_messages_route_opens_inbox_and_adds_navigation_link():
     anonymous = app.test_client().get('/messages')
     assert anonymous.status_code == 302
