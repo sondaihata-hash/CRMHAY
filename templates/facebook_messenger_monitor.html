@@ -1,0 +1,120 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="section-header d-flex justify-content-between align-items-start gap-3 flex-wrap">
+  <div>
+    <p class="kpi-label mb-2">Facebook Messenger</p>
+    <h1 class="page-title">Trung tâm giám sát Facebook</h1>
+    <p class="text-secondary mb-0">Theo dõi kết nối, đồng bộ hộp thư và tín hiệu Webhook.</p>
+  </div>
+  <div class="d-flex gap-2 flex-wrap">
+    <a class="btn secondary-btn" href="{{ url_for('facebook_messenger_settings') }}">Cấu hình Messenger</a>
+    <button class="btn primary-btn" id="monitor-refresh" type="button">Làm mới</button>
+  </div>
+</div>
+
+<div id="monitor-alert" class="alert alert-secondary mt-3" role="status">Đang kiểm tra trạng thái...</div>
+<div class="row g-3 mt-1">
+  <div class="col-sm-6 col-xl-3"><section class="panel p-3 h-100"><div class="small text-secondary">Facebook Page Token</div><div class="h4 mt-2 mb-1" id="token-state">—</div><div class="small text-secondary">Chỉ kiểm tra đã cấu hình, không hiển thị bí mật.</div></section></div>
+  <div class="col-sm-6 col-xl-3"><section class="panel p-3 h-100"><div class="small text-secondary">Meta App Secret</div><div class="h4 mt-2 mb-1" id="secret-state">—</div><div class="small text-secondary">Dùng xác thực chữ ký Webhook.</div></section></div>
+  <div class="col-sm-6 col-xl-3"><section class="panel p-3 h-100"><div class="small text-secondary">Webhook Verify Token</div><div class="h4 mt-2 mb-1" id="verify-state">—</div><div class="small text-secondary">Dùng khi Meta xác minh Callback URL.</div></section></div>
+  <div class="col-sm-6 col-xl-3"><section class="panel p-3 h-100"><div class="small text-secondary">Page đã liên kết</div><div class="h4 mt-2 mb-1" id="page-count">—</div><div class="small text-secondary">Page được CRM ghi nhận sau đồng bộ.</div></section></div>
+</div>
+
+<div class="row g-3 mt-1">
+  <div class="col-sm-6 col-xl-4"><section class="panel p-3 h-100"><div class="small text-secondary">Tổng hội thoại</div><div class="display-6" id="conversation-count">—</div></section></div>
+  <div class="col-sm-6 col-xl-4"><section class="panel p-3 h-100"><div class="small text-secondary">Tổng tin nhắn đã lưu</div><div class="display-6" id="message-count">—</div></section></div>
+  <div class="col-sm-6 col-xl-4"><section class="panel p-3 h-100"><div class="small text-secondary">Hội thoại chưa đọc</div><div class="display-6" id="unread-count">—</div></section></div>
+</div>
+
+<div class="row g-3 mt-1">
+  <div class="col-lg-6"><section class="panel p-3 h-100">
+    <h2 class="h5">Hoạt động gần nhất</h2>
+    <dl class="row mb-0">
+      <dt class="col-sm-5 text-secondary">Đồng bộ hộp thư thành công</dt><dd class="col-sm-7" id="last-sync">Chưa có dữ liệu</dd>
+      <dt class="col-sm-5 text-secondary">Webhook hợp lệ gần nhất</dt><dd class="col-sm-7" id="last-webhook">Chưa ghi nhận</dd>
+      <dt class="col-sm-5 text-secondary">Kiểm tra lúc</dt><dd class="col-sm-7" id="checked-at">—</dd>
+    </dl>
+  </section></div>
+  <div class="col-lg-6"><section class="panel p-3 h-100">
+    <h2 class="h5">Tác vụ đồng bộ gần nhất</h2>
+    <div class="fw-semibold" id="job-status">Chưa có tác vụ</div>
+    <div class="text-secondary small mt-2" id="job-message">Chưa có thông tin.</div>
+    <div class="small text-secondary mt-2" id="job-times"></div>
+  </section></div>
+</div>
+
+<section class="panel p-3 mt-3">
+  <h2 class="h5">Danh sách Page đã liên kết</h2>
+  <div class="table-responsive">
+    <table class="table align-middle mb-0">
+      <thead><tr><th>Fanpage</th><th>Page ID</th><th>Ghi nhận trong CRM</th></tr></thead>
+      <tbody id="page-list"><tr><td colspan="3" class="text-secondary">Đang tải...</td></tr></tbody>
+    </table>
+  </div>
+</section>
+
+<p class="small text-secondary mt-3">
+  Lưu ý: “Đã cấu hình” chỉ xác nhận CRM có lưu giá trị. Nó không chứng minh Token còn quyền truy cập, Meta đã đăng ký Page/Webhook hoặc tin nhắn thực sự được gửi đến. “Webhook hợp lệ gần nhất” chỉ cập nhật khi CRM nhận được POST có chữ ký hợp lệ.
+</p>
+
+<script>
+(() => {
+  const endpoint = '/api/messages/monitor/status';
+  const $ = (id) => document.getElementById(id);
+  const fmt = (value) => value ? new Date(value).toLocaleString('vi-VN') : 'Chưa ghi nhận';
+  const yesNo = (value) => value ? 'Đã cấu hình' : 'Chưa cấu hình';
+  const statusText = (value) => ({queued:'Đang chờ',running:'Đang chạy',success:'Thành công',warning:'Có cảnh báo',error:'Thất bại'}[value] || value || 'Chưa có');
+  async function refresh() {
+    $('monitor-alert').className = 'alert alert-secondary mt-3';
+    $('monitor-alert').textContent = 'Đang lấy trạng thái mới nhất...';
+    try {
+      const response = await fetch(endpoint, {headers:{'Accept':'application/json'}});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Không lấy được trạng thái.');
+      $('token-state').textContent = yesNo(data.token_configured);
+      $('secret-state').textContent = yesNo(data.app_secret_configured);
+      $('verify-state').textContent = yesNo(data.verify_token_configured);
+      $('page-count').textContent = data.page_count;
+      $('conversation-count').textContent = Number(data.conversation_count).toLocaleString('vi-VN');
+      $('message-count').textContent = Number(data.message_count).toLocaleString('vi-VN');
+      $('unread-count').textContent = Number(data.unread_count).toLocaleString('vi-VN');
+      $('last-sync').textContent = fmt(data.last_inbox_sync_at);
+      $('last-webhook').textContent = fmt(data.last_webhook_at);
+      $('checked-at').textContent = fmt(data.checked_at);
+      const job = data.sync_job;
+      $('job-status').textContent = job ? statusText(job.status) : 'Chưa có tác vụ';
+      $('job-message').textContent = job ? job.message : 'Chưa có thông tin.';
+      $('job-times').textContent = job ? 'Bắt đầu: ' + fmt(job.started_at) + ' · Kết thúc: ' + fmt(job.finished_at) : '';
+      const tbody = $('page-list');
+      tbody.replaceChildren();
+      if (!data.pages.length) {
+        const row = tbody.insertRow(); const cell = row.insertCell();
+        cell.colSpan = 3; cell.className = 'text-secondary'; cell.textContent = 'Chưa có Page nào được liên kết. Hãy đồng bộ hội thoại.';
+      } else {
+        data.pages.forEach((page) => {
+          const row = tbody.insertRow();
+          [page.name, page.id, fmt(page.updated_at)].forEach((value) => {
+            const cell = row.insertCell(); cell.textContent = value || '—';
+          });
+        });
+      }
+      const problems = [];
+      if (!data.token_configured) problems.push('Chưa cấu hình Facebook Page Access Token');
+      if (!data.app_secret_configured) problems.push('Chưa cấu hình Meta App Secret');
+      if (!data.verify_token_configured) problems.push('Chưa cấu hình Webhook Verify Token');
+      if (!data.page_count) problems.push('Chưa có Page liên kết');
+      $('monitor-alert').className = 'alert ' + (problems.length ? 'alert-warning' : 'alert-success') + ' mt-3';
+      $('monitor-alert').textContent = problems.length
+        ? 'Cần kiểm tra: ' + problems.join('; ') + '.'
+        : 'Các thông tin cấu hình cơ bản đã có. Cần đối chiếu thời điểm đồng bộ và Webhook để xác nhận hoạt động thực tế.';
+    } catch (error) {
+      $('monitor-alert').className = 'alert alert-danger mt-3';
+      $('monitor-alert').textContent = error.message || 'Lỗi khi kiểm tra trạng thái.';
+    }
+  }
+  $('monitor-refresh').addEventListener('click', refresh);
+  refresh();
+  window.setInterval(refresh, 15000);
+})();
+</script>
+{% endblock %}

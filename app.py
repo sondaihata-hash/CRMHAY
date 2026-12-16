@@ -7448,6 +7448,71 @@ def save_order_company_settings():
     return redirect(url_for('settings'))
 
 
+@app.route('/messages/monitor')
+@admin_required
+def facebook_messenger_monitor():
+    return render_template('facebook_messenger_monitor.html')
+
+
+@app.route('/api/messages/monitor/status')
+@admin_required
+def facebook_messenger_monitor_status():
+    organization_id = active_organization_id()
+    pages = FacebookInboxPage.query.filter_by(
+        organization_id=organization_id,
+    ).order_by(FacebookInboxPage.page_name).all()
+    conversations = FacebookInboxConversation.query.filter_by(
+        organization_id=organization_id,
+    )
+    messages = FacebookInboxMessage.query.filter_by(
+        organization_id=organization_id,
+    )
+    inbox_job = SyncJob.query.filter(
+        SyncJob.organization_id == organization_id,
+        db.or_(
+            SyncJob.message.like('%Messenger%'),
+            SyncJob.message.like('%hội thoại%'),
+        ),
+    ).order_by(SyncJob.created_at.desc()).first()
+    last_webhook = Setting.query.filter_by(
+        organization_id=organization_id,
+        key='FACEBOOK_LAST_WEBHOOK_AT',
+    ).first()
+    last_inbox_sync = Setting.query.filter_by(
+        organization_id=organization_id,
+        key='FACEBOOK_LAST_INBOX_SYNC_AT',
+    ).first()
+    return {
+        'token_configured': bool(get_facebook_token()),
+        'app_secret_configured': bool(get_organization_setting_value(
+            'FACEBOOK_APP_SECRET', organization_id,
+        )),
+        'verify_token_configured': bool(get_organization_setting_value(
+            'FACEBOOK_WEBHOOK_VERIFY_TOKEN', organization_id,
+        )),
+        'page_count': len(pages),
+        'pages': [{
+            'id': page.page_id,
+            'name': page.page_name,
+            'updated_at': page.updated_at.isoformat() if page.updated_at else None,
+        } for page in pages],
+        'conversation_count': conversations.count(),
+        'message_count': messages.count(),
+        'unread_count': conversations.filter_by(is_unread=True).count(),
+        'last_webhook_at': last_webhook.value if last_webhook else None,
+        'last_inbox_sync_at': last_inbox_sync.value if last_inbox_sync else None,
+        'sync_job': ({
+            'status': inbox_job.status,
+            'message': inbox_job.message or '',
+            'imported': inbox_job.imported or 0,
+            'created_at': inbox_job.created_at.isoformat() if inbox_job.created_at else None,
+            'started_at': inbox_job.started_at.isoformat() if inbox_job.started_at else None,
+            'finished_at': inbox_job.finished_at.isoformat() if inbox_job.finished_at else None,
+        } if inbox_job else None),
+        'checked_at': datetime.utcnow().isoformat(),
+    }
+
+
 @app.route('/messages/settings')
 @admin_required
 def facebook_messenger_settings():
@@ -8463,6 +8528,20 @@ def _run_facebook_inbox_sync(job_id, requested_page_id=None):
                 job.message = f'Đã đồng bộ {imported} hội thoại từ {len(pages)} Page.'
                 job.progress_message = job.message
                 job.finished_at = datetime.utcnow()
+                setting = Setting.query.filter_by(
+                    organization_id=organization_id,
+                    key='FACEBOOK_LAST_INBOX_SYNC_AT',
+                ).first()
+                timestamp = datetime.utcnow().isoformat()
+                if setting:
+                    setting.value = timestamp
+                else:
+                    db.session.add(Setting(
+                        organization_id=organization_id,
+                        key='FACEBOOK_LAST_INBOX_SYNC_AT',
+                        value=timestamp,
+                        description='Thời điểm đồng bộ hộp thư Messenger thành công gần nhất',
+                    ))
                 db.session.commit()
         except Exception as exc:
             logger.exception('Messenger inbox background sync failed.')
@@ -8589,6 +8668,21 @@ def facebook_webhook():
                     event,
                     page_sales_assignments=page_sales_assignments[organization_id],
                 )
+    timestamp = datetime.utcnow().isoformat()
+    for organization_id in valid_organizations:
+        setting = Setting.query.filter_by(
+            organization_id=organization_id,
+            key='FACEBOOK_LAST_WEBHOOK_AT',
+        ).first()
+        if setting:
+            setting.value = timestamp
+        else:
+            db.session.add(Setting(
+                organization_id=organization_id,
+                key='FACEBOOK_LAST_WEBHOOK_AT',
+                value=timestamp,
+                description='Thời điểm nhận webhook Facebook hợp lệ gần nhất',
+            ))
     db.session.commit()
     return 'EVENT_RECEIVED', 200
 
