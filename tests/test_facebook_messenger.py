@@ -1,3 +1,4 @@
+import app as app_module
 import hashlib
 import hmac
 import json
@@ -30,6 +31,7 @@ from app import (
     process_facebook_webhook_message,
     sync_facebook_inbox,
     upsert_facebook_inbox_conversation,
+    run_scheduled_facebook_inbox_sync,
 )
 from auth_helpers import csrf_token, login_admin
 from werkzeug.security import generate_password_hash
@@ -184,6 +186,40 @@ def test_facebook_monitor_dashboard_reports_database_counts():
         assert 'verify_token_configured' in payload
     finally:
         cleanup_inbox_fixture(fixture)
+
+
+
+def test_scheduled_inbox_sync_creates_visible_messenger_job(monkeypatch):
+    with app.app_context():
+        organization_id = default_organization_id()
+    monkeypatch.setattr(app_module, 'default_organization_id', lambda: organization_id)
+    monkeypatch.setattr(app_module, 'get_facebook_token', lambda: 'test-token')
+
+    def fake_sync(job_id, requested_page_id=None):
+        with app.app_context():
+            job = db.session.get(SyncJob, job_id)
+            assert job is not None
+            job.status = 'success'
+            job.imported = 12
+            job.updated = 2
+            job.message = 'Đồng bộ hộp thư Messenger: hoàn tất 12 hội thoại từ 2 Page.'
+            job.finished_at = datetime.utcnow()
+            db.session.commit()
+
+    monkeypatch.setattr(app_module, '_run_facebook_inbox_sync', fake_sync)
+    run_scheduled_facebook_inbox_sync()
+
+    with app.app_context():
+        job = SyncJob.query.filter(
+            SyncJob.organization_id == organization_id,
+            SyncJob.message.like('Đồng bộ hộp thư Messenger:%'),
+        ).order_by(SyncJob.created_at.desc()).first()
+        assert job is not None
+        assert job.status == 'success'
+        assert job.imported == 12
+        assert job.updated == 2
+        db.session.delete(job)
+        db.session.commit()
 
 
 def test_messages_route_opens_inbox_and_adds_navigation_link():
