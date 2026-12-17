@@ -8890,6 +8890,7 @@ def run_scheduled_facebook_sync():
 
 
 def run_scheduled_facebook_inbox_sync():
+    """Run scheduled inbox sync through the same observable SyncJob flow as manual sync."""
     with app.app_context():
         organization_id = default_organization_id()
         if not get_facebook_token():
@@ -8897,11 +8898,27 @@ def run_scheduled_facebook_inbox_sync():
                 'Scheduled Messenger inbox sync skipped: no Facebook token configured.',
             )
             return
-        imported, pages = sync_facebook_inbox(organization_id)
-        logger.info(
-            'Scheduled Messenger inbox sync completed: %d conversations across %d Pages.',
-            imported, len(pages),
+        job = SyncJob(
+            id=str(uuid.uuid4()),
+            organization_id=organization_id,
+            status='queued',
+            message='Đồng bộ hộp thư Messenger: chờ lịch đồng bộ tự động...',
+            progress_message='Đồng bộ hộp thư Messenger: chờ lịch đồng bộ tự động...',
         )
+        db.session.add(job)
+        db.session.commit()
+        _run_facebook_inbox_sync(job.id)
+        completed_job = SyncJob.query.filter_by(id=job.id).first()
+        if completed_job and completed_job.status == 'success':
+            logger.info(
+                'Scheduled Messenger inbox sync completed: %d conversations across %d Pages.',
+                completed_job.imported or 0, completed_job.updated or 0,
+            )
+        elif completed_job:
+            logger.error(
+                'Scheduled Messenger inbox sync failed: %s',
+                completed_job.message,
+            )
 
 
 _local_facebook_scheduler_lock = threading.Lock()
