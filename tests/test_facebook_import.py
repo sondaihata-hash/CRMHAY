@@ -59,7 +59,9 @@ def test_scheduled_messenger_sync_runs_for_default_organization(monkeypatch):
 
     app_module.run_scheduled_facebook_inbox_sync()
 
-    sync.assert_called_once_with(23)
+    sync.assert_called_once()
+    assert sync.call_args.args[0] == 23
+    assert callable(sync.call_args.kwargs.get('progress_callback'))
 
 
 def test_dashboard_route_exposes_crm_summary():
