@@ -3170,6 +3170,10 @@ def sync_facebook_inbox(organization_id, requested_page_id=None, progress_callba
                     message_next_url = (
                         (message_page.get('paging') or {}).get('next')
                     )
+                    if progress_callback:
+                        progress_callback(
+                            pages.index(page) + 1, len(pages), page_conversations,
+                        )
                 if message_next_url and not history_complete:
                     logger.warning(
                         'Message history limit reached for Page %s conversation %s.',
