@@ -15,6 +15,7 @@ from app import (
     HanoiSalesDailyRotation,
     MessageLog,
     Setting,
+    SyncJob,
     User,
     app,
     db,
@@ -154,9 +155,27 @@ def test_facebook_monitor_dashboard_reports_database_counts():
         assert page.status_code == 200
         assert 'Trung tâm giám sát Facebook' in page.get_data(as_text=True)
 
+        with app.app_context():
+            db.session.add(SyncJob(
+                id=str(uuid.uuid4()),
+                organization_id=fixture['organization_id'],
+                status='running',
+                message='Page 3/7: đã quét 2370 cuộc hội thoại',
+            ))
+            db.session.add(SyncJob(
+                id=str(uuid.uuid4()),
+                organization_id=fixture['organization_id'],
+                status='running',
+                message='Đồng bộ hộp thư Messenger: đang tải...',
+            ))
+            db.session.commit()
+
         response = client.get('/api/messages/monitor/status')
         assert response.status_code == 200
         payload = response.get_json()
+        assert payload['sync_job']['message'].startswith(
+            'Đồng bộ hộp thư Messenger:'
+        )
         assert payload['page_count'] >= 1
         assert payload['conversation_count'] >= 1
         assert isinstance(payload['message_count'], int)

@@ -3074,7 +3074,7 @@ def upsert_facebook_inbox_conversation(
     return inbox_conversation
 
 
-def sync_facebook_inbox(organization_id, requested_page_id=None):
+def sync_facebook_inbox(organization_id, requested_page_id=None, progress_callback=None):
     pages = get_facebook_inbox_pages()
     if requested_page_id:
         pages = [page for page in pages if str(page.get('id')) == str(requested_page_id)]
@@ -3170,6 +3170,10 @@ def sync_facebook_inbox(organization_id, requested_page_id=None):
                     message_next_url = (
                         (message_page.get('paging') or {}).get('next')
                     )
+                    if progress_callback:
+                        progress_callback(
+                            pages.index(page) + 1, len(pages), page_conversations,
+                        )
                 if message_next_url and not history_complete:
                     logger.warning(
                         'Message history limit reached for Page %s conversation %s.',
@@ -3189,6 +3193,13 @@ def sync_facebook_inbox(organization_id, requested_page_id=None):
                     saved_conversation.history_synced = True
                 if saved_conversation:
                     imported += 1
+                if progress_callback and (
+                    page_conversations % 25 == 0
+                    or page_conversations == 1
+                ):
+                    progress_callback(
+                        pages.index(page) + 1, len(pages), page_conversations,
+                    )
             next_url = (payload.get('paging') or {}).get('next')
             if not next_url or page_api_calls >= page_api_call_limit:
                 break
@@ -3197,6 +3208,8 @@ def sync_facebook_inbox(organization_id, requested_page_id=None):
                 'Conversation history limit reached for Facebook Page %s.',
                 page_id,
             )
+        if progress_callback:
+            progress_callback(pages.index(page) + 1, len(pages), page_conversations)
 
     db.session.commit()
     return imported, [
@@ -7467,12 +7480,12 @@ def facebook_messenger_monitor_status():
     messages = FacebookInboxMessage.query.filter_by(
         organization_id=organization_id,
     )
+    # Only report jobs created by the Messenger inbox sync flow.
+    # The broader Facebook customer-import job also writes "Page x/y: ..."
+    # progress and must not be mistaken for an inbox sync.
     inbox_job = SyncJob.query.filter(
         SyncJob.organization_id == organization_id,
-        db.or_(
-            SyncJob.message.like('%Messenger%'),
-            SyncJob.message.like('%hội thoại%'),
-        ),
+        SyncJob.message.like('Đồng bộ hộp thư Messenger:%'),
     ).order_by(SyncJob.created_at.desc()).first()
     last_webhook = Setting.query.filter_by(
         organization_id=organization_id,
@@ -8515,17 +8528,35 @@ def _run_facebook_inbox_sync(job_id, requested_page_id=None):
         g.organization_id = organization_id
         job.status = 'running'
         job.started_at = job.started_at or datetime.utcnow()
-        job.message = 'Đang tải hội thoại và tin nhắn từ Facebook...'
+        job.message = 'Đồng bộ hộp thư Messenger: đang tải hội thoại và tin nhắn từ Facebook...'
         job.progress_message = job.message
         db.session.commit()
+
+        def report_inbox_progress(page_index, page_total, conversation_count):
+            current_job = SyncJob.query.filter_by(id=job_id).first()
+            if not current_job:
+                return
+            current_job.message = (
+                f'Đồng bộ hộp thư Messenger: Page {page_index}/{page_total}, '
+                f'đã xử lý {conversation_count} hội thoại.'
+            )
+            current_job.progress_message = current_job.message
+            current_job.progress_current = conversation_count
+            current_job.progress_total = 0
+            db.session.commit()
+
         try:
-            imported, pages = sync_facebook_inbox(organization_id, requested_page_id)
+            imported, pages = sync_facebook_inbox(
+                organization_id,
+                requested_page_id,
+                progress_callback=report_inbox_progress,
+            )
             job = SyncJob.query.filter_by(id=job_id).first()
             if job:
                 job.status = 'success'
                 job.imported = imported
                 job.updated = len(pages)
-                job.message = f'Đã đồng bộ {imported} hội thoại từ {len(pages)} Page.'
+                job.message = f'Đồng bộ hộp thư Messenger: hoàn tất {imported} hội thoại từ {len(pages)} Page.'
                 job.progress_message = job.message
                 job.finished_at = datetime.utcnow()
                 setting = Setting.query.filter_by(
@@ -8549,7 +8580,7 @@ def _run_facebook_inbox_sync(job_id, requested_page_id=None):
             job = SyncJob.query.filter_by(id=job_id).first()
             if job:
                 job.status = 'error'
-                job.message = f'Đồng bộ Messenger thất bại: {exc}'
+                job.message = f'Đồng bộ hộp thư Messenger: thất bại: {exc}'
                 job.progress_message = job.message[:300]
                 job.finished_at = datetime.utcnow()
                 db.session.commit()
