@@ -9,9 +9,11 @@
   .inbox-details { overflow-y:auto; }
   .inbox-section { padding:1rem; border-bottom:1px solid #e2e8f0; }
   .inbox-list { overflow-y:auto; flex:1; min-height:0; }
-  .inbox-conversation { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid #f1f5f9; padding:.9rem 1rem; background:#fff; color:#172033; }
+  .inbox-conversation { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid #f1f5f9; padding:.9rem 1rem; background:#fff; color:#172033; cursor:pointer; }
   .inbox-conversation:hover,.inbox-conversation.active { background:#eff6ff; }
   .inbox-conversation.unread .inbox-name { font-weight:700; }
+  .inbox-read-action { flex:0 0 auto; border:0; border-radius:.35rem; padding:.2rem .4rem; background:#e8f5ee; color:#167044; font-size:.7rem; line-height:1.25; }
+  .inbox-read-action:hover { background:#d2eddd; }
   .inbox-name { font-weight:600; }
   .inbox-preview { color:#64748b; font-size:.84rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .inbox-time { color:#94a3b8; font-size:.72rem; white-space:nowrap; }
@@ -186,11 +188,13 @@
       return;
     }
     conversations.forEach((conversation) => {
-      const button = document.createElement('button');
-      button.type = 'button';
+      const button = document.createElement('div');
       button.className = 'inbox-conversation' +
         (conversation.is_unread ? ' unread' : '') +
         (conversation.id === selectedId ? ' active' : '');
+      button.setAttribute('role', 'button');
+      button.tabIndex = 0;
+      button.setAttribute('aria-label', `Mở hội thoại ${conversation.customer_name || ''}`);
       const top = document.createElement('div');
       top.className = 'd-flex justify-content-between gap-2';
       addText(top, 'span', 'inbox-name text-truncate', conversation.customer_name);
@@ -198,13 +202,47 @@
       button.appendChild(top);
       addText(button, 'div', 'inbox-preview mt-1', conversation.last_message_text || conversation.page_name);
       const meta = document.createElement('div');
-      meta.className = 'd-flex justify-content-between small text-secondary mt-1';
+      meta.className = 'd-flex justify-content-between align-items-center gap-2 small text-secondary mt-1';
       addText(meta, 'span', 'text-truncate', conversation.page_name);
-      if (conversation.assigned_user_name || conversation.assigned_username) {
-        addText(meta, 'span', 'ms-2', conversation.assigned_user_name || conversation.assigned_username);
+      if (conversation.is_unread) {
+        const readButton = document.createElement('button');
+        readButton.type = 'button';
+        readButton.className = 'inbox-read-action';
+        readButton.textContent = 'Đánh dấu đã đọc';
+        readButton.setAttribute('aria-label', `Đánh dấu hội thoại ${conversation.customer_name || ''} đã đọc`);
+        readButton.addEventListener('click', async (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          readButton.disabled = true;
+          try {
+            const result = await requestJson(`/api/messenger/conversations/${conversation.id}`, {
+              method: 'PATCH',
+              body: JSON.stringify({is_unread: false}),
+            });
+            const index = conversations.findIndex((item) => item.id === conversation.id);
+            if (index >= 0) conversations[index] = result.conversation;
+            if (currentConversation && currentConversation.id === conversation.id) {
+              currentConversation = result.conversation;
+              renderDetails(currentConversation);
+            }
+            renderConversationList();
+          } catch (error) {
+            readButton.disabled = false;
+            showError(error.message);
+          }
+        });
+        meta.appendChild(readButton);
+      } else if (conversation.assigned_user_name || conversation.assigned_username) {
+        addText(meta, 'span', 'ms-2 text-truncate', conversation.assigned_user_name || conversation.assigned_username);
       }
       button.appendChild(meta);
       button.addEventListener('click', () => openConversation(conversation.id));
+      button.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          openConversation(conversation.id);
+        }
+      });
       conversationList.appendChild(button);
     });
   }
