@@ -113,48 +113,28 @@ mốc lần trước, rồi dừng; nếu Facebook không còn trả về mốc 
 thiết lập mốc mới. Mỗi hội thoại được nhập khách hàng và lưu cursor ngay sau khi
 xử lý, không giữ toàn bộ kết quả của cả lượt quét trong bộ nhớ.
 
-### Tự động lấy nơi ở từ Messenger và AI local
+### Tự động lấy nơi ở từ Messenger
 
-Khi đồng bộ, CRM ưu tiên khu vực khách tự nói trong tin nhắn. Nếu tin nhắn
-không có nơi ở, CRM có thể dùng trường `location` ("Sống ở") mà Meta cấp qua
-API làm nguồn dự phòng. AI local chỉ chuẩn hóa khu vực ngắn để giao Sale (ví dụ
-`Gia Viễn, Ninh Bình`, `Củ Chi, TP.HCM`, `Biên Hòa, Đồng Nai`), không lưu số
-nhà/đường. Không dùng trường quê quán, nơi làm việc hoặc trường học để suy ra
-nơi khách đang sống. Một số địa danh phổ biến được chuẩn hóa sẵn; địa danh khác
-được AI local xử lý khi có dữ liệu đầu vào. Để bật đọc trường "Sống ở" của Meta,
-cần bật `FACEBOOK_FETCH_PROFILE=true` và ứng dụng Meta/Page token phải được
-cấp quyền đọc thông tin hồ sơ tương ứng. Nếu Meta không cấp trường này, CRM sẽ
-giữ khu vực là chưa xác định thay vì đoán.
+Khi đồng bộ, CRM nhận diện một số địa danh phổ biến từ nội dung tin nhắn và
+chuẩn hóa trường `location` ("Sống ở") mà Meta cấp qua API làm nguồn dự phòng.
+Trong mỗi lần đồng bộ khách hàng, CRM yêu cầu trường `location{name}` từ hồ sơ
+Facebook; tính năng này được bật mặc định và có thể tắt bằng
+`FACEBOOK_FETCH_PROFILE=false`. Nếu tin nhắn không nêu nơi ở, CRM dùng vị trí
+hồ sơ khi Meta trả về; nếu có địa chỉ trong tin nhắn thì ưu tiên thông tin đó.
+Ứng dụng Meta và token phải được cấp quyền đọc hồ sơ tương ứng. Lỗi đọc profile
+được ghi vào log và không làm hỏng lượt đồng bộ. CRM không suy đoán địa danh
+không nhận diện được, cũng không dùng quê quán, nơi làm việc hoặc trường học.
 
-Để bóc tách và chuẩn hóa khu vực bằng AI local mà không gửi nội dung khách hàng
-ra dịch vụ bên ngoài, có thể chạy Ollama trong cùng máy/VPS và đặt:
-
-```text
-CRM_LOCAL_AI_URL=http://127.0.0.1:11434/api/generate
-CRM_LOCAL_AI_MODEL=qwen2.5:3b
-FACEBOOK_FETCH_PROFILE=true
-```
-
-`CRM_LOCAL_AI_URL` là tùy chọn. Khi có cấu hình này, CRM gửi phần chat của khách và trường "Sống ở" (nếu Meta
-trả về) tới Ollama local, yêu cầu chỉ trả về khu vực nơi khách hiện đang sống.
-Nếu không có nội dung chat nhưng có trường "Sống ở", AI local vẫn được chạy để
-chuẩn hóa khu vực. Kết quả hợp lệ được tự lưu vào `location`; nếu
-AI không có kết quả hoặc không truy cập được, CRM vẫn tiếp tục đồng bộ bằng dữ
-liệu chat/API Meta sẵn có. Trường "Từ ..." (quê quán) không được dùng để chia
-khách.
-
-Trên Windows, script `scripts/run_crm_watchdog.py` tự gọi `ollama serve` trước
-khi khởi động CRM và `scripts/serve_crm.py` tự đặt hai biến trên. Vì vậy, khi
-watchdog CRM đã được cấu hình chạy lúc đăng nhập/khởi động máy, AI local cũng
-tự khởi động cùng CRM. Không cần mở ứng dụng Ollama thủ công.
-
-### Lịch đồng bộ Messenger trên Render/Koyeb
+### Lịch đồng bộ khách hàng và Messenger trên Render/Koyeb
 
 Các manifest `render.yaml` và `koyeb.yaml` bật
-`CRM_ENABLE_LOCAL_FACEBOOK_SCHEDULER=1` để chạy đồng bộ Messenger ban đầu
-và lịch đồng bộ mỗi 3 giờ. Cơ chế này dùng một thread trong tiến trình web,
-vì vậy chỉ chạy **một instance/replica CRM** cho mỗi database. Không bật biến
-này đồng thời trên nhiều replica vì có thể tạo các lượt đồng bộ trùng nhau.
+`CRM_ENABLE_LOCAL_FACEBOOK_SCHEDULER=1`. Đồng bộ khách hàng tự chạy lúc 06:00,
+12:00 và 18:00 theo giờ Việt Nam; hộp thư Messenger là tác vụ riêng, chạy khi
+máy chủ khởi động và theo chu kỳ 5 phút. Hai loại tác vụ có trạng thái riêng,
+không chặn nút đồng bộ khách hàng của nhau. Cơ chế lịch dùng một thread trong
+tiến trình web, vì vậy chỉ chạy **một instance/replica CRM** cho mỗi database.
+Không bật biến này đồng thời trên nhiều replica vì có thể tạo các lượt đồng
+bộ trùng nhau.
 Nếu triển khai nhiều replica hoặc dùng Redis/Celery, cần triển khai một
 scheduler/worker chuyên biệt có khóa phân tán trước khi mở rộng; hiện tại
 ứng dụng chủ động không khởi chạy local scheduler khi Celery được cấu hình.

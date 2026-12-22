@@ -40,7 +40,6 @@ except ImportError:  # Allows local development before optional worker deps inst
 import ast
 import csv
 import difflib
-import ipaddress
 import io
 import json
 import hashlib
@@ -164,6 +163,9 @@ API_RATE_DELAY = 0.25  # seconds between Facebook API calls
 DEFAULT_SYNC_CONVERSATION_LIMIT = 5000
 MAX_SYNC_CONVERSATION_LIMIT = 10000
 CONVERSATIONS_PER_REQUEST = 25
+SYNC_TYPE_FACEBOOK_CUSTOMERS = 'facebook_customers'
+SYNC_TYPE_MESSENGER_INBOX = 'messenger_inbox'
+SYNC_TYPE_CUSTOMER_REGION_SCAN = 'customer_region_scan'
 DEFAULT_HOTLINE_NUMBERS = frozenset({
     '0707866676',
     '0794753133',
@@ -283,6 +285,7 @@ class HanoiSalesDailyRotation(db.Model):
 class SyncJob(db.Model):
     id = db.Column(db.String(36), primary_key=True)
     organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=True, index=True, default=default_organization_id)
+    sync_type = db.Column(db.String(40), nullable=False, default='general')
     status = db.Column(db.String(20), nullable=False, default='queued', index=True)
     message = db.Column(db.Text, nullable=True)
     imported = db.Column(db.Integer, nullable=False, default=0)
@@ -996,19 +999,31 @@ def ensure_customer_columns():
     db.session.commit()
 
 
-def ensure_sync_job_columns():
-    columns = {column['name'] for column in inspect(db.engine).get_columns('sync_job')}
+def ensure_sync_job_columns(engine=None):
+    engine = engine or db.engine
+    columns = {column['name'] for column in inspect(engine).get_columns('sync_job')}
     new_columns = {
         'progress_current': 'INTEGER NOT NULL DEFAULT 0',
         'progress_total': 'INTEGER NOT NULL DEFAULT 0',
         'progress_message': 'VARCHAR(300)',
+        'sync_type': "VARCHAR(40) NOT NULL DEFAULT 'general'",
     }
-    for column_name, column_type in new_columns.items():
-        if column_name not in columns:
-            db.session.execute(text(
-                f'ALTER TABLE sync_job ADD COLUMN {column_name} {column_type}'
-            ))
-    db.session.commit()
+    with engine.begin() as connection:
+        for column_name, column_type in new_columns.items():
+            if column_name not in columns:
+                connection.execute(text(
+                    f'ALTER TABLE sync_job ADD COLUMN {column_name} {column_type}'
+                ))
+        connection.execute(text(
+            'UPDATE sync_job SET sync_type = :sync_type '
+            'WHERE sync_type = :default_type AND ('
+            'message LIKE :messenger_prefix OR '
+            'progress_message LIKE :messenger_prefix)'
+        ), {
+            'sync_type': SYNC_TYPE_MESSENGER_INBOX,
+            'default_type': 'general',
+            'messenger_prefix': 'Đồng bộ hộp thư Messenger%',
+        })
 
 
 def ensure_facebook_page_sync_state_columns(engine=None):
@@ -1799,80 +1814,6 @@ def extract_location(text_value):
     return ''
 
 
-def local_ai_location_extraction_enabled():
-    """Return whether the optional, self-hosted location extractor is enabled."""
-    return bool((os.environ.get('CRM_LOCAL_AI_URL') or '').strip())
-
-
-def is_private_local_ai_endpoint(endpoint):
-    """Only permit a loopback/private-network AI service to receive chat text."""
-    try:
-        parsed = urlsplit(endpoint)
-        host = parsed.hostname or ''
-        if parsed.scheme not in {'http', 'https'}:
-            return False
-        if host.lower() == 'localhost':
-            return True
-        address = ipaddress.ip_address(host)
-        return address.is_loopback or address.is_private
-    except ValueError:
-        return False
-
-
-def extract_location_with_local_ai(message_text, profile_location=''):
-    """Extract a coarse customer area from chat or Meta's current-city profile field.
-
-    The opt-in local Ollama service is restricted to private endpoints. Meta's
-    current location is usable as a fallback; hometown/work/education are not
-    treated as proof of where the customer currently lives.
-    """
-    if not local_ai_location_extraction_enabled() or not (message_text or profile_location):
-        return ''
-    endpoint = (os.environ.get('CRM_LOCAL_AI_URL') or '').strip()
-    if not is_private_local_ai_endpoint(endpoint):
-        logger.warning('CRM_LOCAL_AI_URL must use a private/local HTTP(S) endpoint.')
-        return ''
-    model = (os.environ.get('CRM_LOCAL_AI_MODEL') or 'qwen2.5:3b').strip()
-    prompt = (
-        'Bạn phân loại và chuẩn hóa KHU VỰC nơi khách hiện đang sống để giao cho nhân viên sale. '
-        'Chỉ cần tên xã/phường/quận/huyện/thành phố và tỉnh/thành, không lấy số nhà hay đường. '
-        'ƯU TIÊN nội dung khách tự nói rõ trong tin nhắn. Nếu tin nhắn không có nơi ở, '
-        'được dùng trường Vị trí hiện tại (Current city/location) trong hồ sơ Meta làm nguồn dự phòng. '
-        'Không dùng quê quán (hometown), nơi làm việc, trường học, nơi khách hỏi giá hoặc địa điểm công trình '
-        'của người khác để kết luận nơi khách sống. Không suy đoán khi dữ liệu không đủ. '
-        'Ví dụ Gia Viễn -> Gia Viễn, Ninh Bình; Củ Chi -> Củ Chi, TP.HCM; Hà Nội -> Hà Nội. '
-        'Chỉ trả JSON đúng một dòng theo mẫu {"location":""}; không có căn cứ thì trả chuỗi rỗng.\n\n'
-        f'Vị trí hiện tại trên hồ sơ Meta (có thể trống): {profile_location[:300]}\n'
-        f'Nội dung tin nhắn do khách gửi (có thể trống):\n{(message_text or "")[:12000]}'
-    )
-    payload = json.dumps({
-        'model': model,
-        'prompt': prompt,
-        'stream': False,
-        'format': 'json',
-        'options': {'temperature': 0},
-    }).encode('utf-8')
-    try:
-        request_obj = Request(
-            endpoint, data=payload,
-            headers={'Content-Type': 'application/json', 'User-Agent': 'CRM-HAY/1.0'},
-        )
-        with urlopen(request_obj, timeout=15) as response:
-            result = json.loads(response.read().decode('utf-8'))
-        raw_response = result.get('response', '') if isinstance(result, dict) else ''
-        parsed = json.loads(raw_response) if isinstance(raw_response, str) else {}
-        location = parsed.get('location', '') if isinstance(parsed, dict) else ''
-        if not isinstance(location, str):
-            return ''
-        location = location.strip(' ,:-')
-        if not location or len(location) > 200:
-            return ''
-        return normalize_location_name(location)
-    except (HTTPError, URLError, ValueError, UnicodeDecodeError, json.JSONDecodeError, OSError):
-        logger.info('Local AI location extraction unavailable; continuing without it.')
-        return ''
-
-
 def build_customer_from_message(payload):
     message = payload.get('message') or payload.get('content') or payload.get('text') or ''
     raw_name = payload.get('name') or payload.get('customer_name') or payload.get('sender_name') or 'Khách hàng Facebook'
@@ -2232,16 +2173,20 @@ def get_facebook_api_call_limit():
 
 
 def should_fetch_facebook_profiles():
-    """Profile lookups are not available for most Messenger Page tokens.
-
-    Facebook exposes a customer's display name in the conversation payload, but
-    querying the customer's PSID as a Graph object is commonly rejected with a
-    400 response.  Keep this off unless the connected app has explicitly been
-    granted the required profile access.
-    """
-    return os.environ.get('FACEBOOK_FETCH_PROFILE', '').strip().lower() in {
+    """Fetch profile fields by default; deployments can opt out explicitly."""
+    setting = os.environ.get('FACEBOOK_FETCH_PROFILE', 'true').strip().lower()
+    return setting in {
         '1', 'true', 'yes', 'on'
     }
+
+
+def find_active_sync_job(organization_id, sync_type):
+    return SyncJob.query.filter_by(
+        organization_id=organization_id,
+        sync_type=sync_type,
+    ).filter(
+        SyncJob.status.in_(('queued', 'running')),
+    ).first()
 
 
 def get_facebook_page_sales_assignments(organization_id):
@@ -2869,9 +2814,6 @@ def upsert_facebook_inbox_conversation(
         if str((message.get('from') or {}).get('id') or '') != page_id
     )
     customer_location = extract_location(customer_message_text)
-    ai_customer_location = extract_location_with_local_ai(customer_message_text)
-    if ai_customer_location:
-        customer_location = ai_customer_location
     latest_phone, latest_phone_at = extract_latest_customer_phone(
         messages, page_id,
     )
@@ -3534,16 +3476,12 @@ def fetch_managed_facebook_messages(
                         phone = phone_numbers[0] if phone_numbers else ''
 
                     # Prefer a precise address explicitly stated in the chat.
-                    # The deterministic parser provides a fast first pass; the
-                    # optional local AI receives the same chat plus the current
-                    # Meta profile location to resolve district/province details.
                     location = extract_location(combined_text) or ''
                     message_text = latest_customer_message.get('message') or latest_customer_message.get('story') or '[Hình ảnh/sticker]'
 
                     # The conversation payload already contains the sender name.
-                    # Do not query /{PSID} by default: Messenger Page tokens are
-                    # normally not allowed to read customer profile fields and
-                    # Facebook returns HTTP 400 for every customer.
+                    # Profile lookup is enabled only where the connected app
+                    # has been granted customer profile access.
                     profile_pic = ''
                     first_name = sender.get('name') or (customer_name.split()[-1] if customer_name else '')
                     last_name = ''
@@ -3572,18 +3510,20 @@ def fetch_managed_facebook_messages(
                                 profile_location = profile_location_data
                             if API_RATE_DELAY:
                                 time.sleep(API_RATE_DELAY)
-                        except (HTTPError, URLError, ValueError, KeyError):
-                            # Profile access is optional; importing conversations
-                            # must continue when the connected app cannot read it.
-                            pass
+                        except HTTPError as exc:
+                            logger.warning(
+                                'Facebook customer profile lookup failed with HTTP %s; '
+                                'continuing without profile location.',
+                                exc.code,
+                            )
+                        except (URLError, ValueError, KeyError) as exc:
+                            logger.warning(
+                                'Facebook customer profile lookup failed (%s); '
+                                'continuing without profile location.',
+                                type(exc).__name__,
+                            )
                     if not location and profile_location:
                         location = normalize_location_name(profile_location)
-
-                    ai_location = extract_location_with_local_ai(
-                        combined_text, profile_location,
-                    )
-                    if ai_location:
-                        location = ai_location
 
                     message_count = len(messages)
 
@@ -8484,16 +8424,15 @@ def facebook_inbox_sync():
         return {'error': 'Page ID không hợp lệ.'}, 400
     requested_page_id = (requested_page_id or '').strip() or None
     organization_id = active_organization_id()
-    active_job = SyncJob.query.filter(
-        SyncJob.organization_id == organization_id,
-        SyncJob.status.in_(('queued', 'running')),
-        SyncJob.message.like('Đồng bộ hộp thư Messenger%'),
-    ).first()
+    active_job = find_active_sync_job(
+        organization_id, SYNC_TYPE_MESSENGER_INBOX,
+    )
     if active_job:
         return {'job_id': active_job.id, 'message': 'Đang có tác vụ đồng bộ hộp thư Messenger.'}, 202
     job = SyncJob(
         id=str(uuid.uuid4()),
         organization_id=organization_id,
+        sync_type=SYNC_TYPE_MESSENGER_INBOX,
         status='queued',
         message='Đồng bộ hộp thư Messenger đang chờ xử lý...',
     )
@@ -8852,13 +8791,23 @@ def _run_facebook_sync(job_id=None):
 
 
 def next_local_facebook_sync_time(now=None):
-    now = now or datetime.now()
-    next_run = now.replace(
-        hour=(now.hour // 3) * 3, minute=0, second=0, microsecond=0,
+    vietnam_timezone = timezone(VIETNAM_UTC_OFFSET)
+    if now is None:
+        now = datetime.now(vietnam_timezone)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=vietnam_timezone)
+    else:
+        now = now.astimezone(vietnam_timezone)
+
+    for hour in (6, 12, 18):
+        next_run = now.replace(
+            hour=hour, minute=0, second=0, microsecond=0,
+        )
+        if next_run > now:
+            return next_run
+    return (now + timedelta(days=1)).replace(
+        hour=6, minute=0, second=0, microsecond=0,
     )
-    if next_run <= now:
-        next_run += timedelta(hours=3)
-    return next_run
 
 
 def run_scheduled_facebook_sync():
@@ -8868,10 +8817,9 @@ def run_scheduled_facebook_sync():
             logger.warning('Scheduled Facebook sync skipped: no Facebook token configured.')
             return
 
-        active_job = SyncJob.query.filter(
-            SyncJob.organization_id == organization_id,
-            SyncJob.status.in_(('queued', 'running')),
-        ).first()
+        active_job = find_active_sync_job(
+            organization_id, SYNC_TYPE_FACEBOOK_CUSTOMERS,
+        )
         if active_job:
             logger.info('Scheduled Facebook sync skipped: job %s is still active.', active_job.id)
             return
@@ -8879,8 +8827,9 @@ def run_scheduled_facebook_sync():
         job = SyncJob(
             id=str(uuid.uuid4()),
             organization_id=organization_id,
+            sync_type=SYNC_TYPE_FACEBOOK_CUSTOMERS,
             status='queued',
-            message='Đồng bộ Facebook tự động mỗi 3 giờ...',
+            message='Đồng bộ khách hàng Facebook tự động lúc 06:00, 12:00, 18:00...',
         )
         db.session.add(job)
         db.session.commit()
@@ -8901,6 +8850,7 @@ def run_scheduled_facebook_inbox_sync():
         job = SyncJob(
             id=str(uuid.uuid4()),
             organization_id=organization_id,
+            sync_type=SYNC_TYPE_MESSENGER_INBOX,
             status='queued',
             message='Đồng bộ hộp thư Messenger: chờ lịch đồng bộ tự động...',
             progress_message='Đồng bộ hộp thư Messenger: chờ lịch đồng bộ tự động...',
@@ -8937,18 +8887,26 @@ def _local_facebook_scheduler_loop():
         logger.exception('Initial Messenger inbox sync failed.')
 
     while True:
-        now = datetime.now()
+        now = datetime.now(timezone(VIETNAM_UTC_OFFSET))
         if now >= next_full_sync:
             try:
                 run_scheduled_facebook_sync()
             except Exception:
                 logger.exception('Scheduled Facebook customer sync failed.')
-            next_full_sync = next_local_facebook_sync_time(datetime.now())
+            next_full_sync = next_local_facebook_sync_time(
+                datetime.now(timezone(VIETNAM_UTC_OFFSET)),
+            )
         try:
             run_scheduled_facebook_inbox_sync()
         except Exception:
             logger.exception('Scheduled Messenger inbox sync failed.')
-        delay_to_full_sync = max((next_full_sync - datetime.now()).total_seconds(), 1)
+        delay_to_full_sync = max(
+            (
+                next_full_sync
+                - datetime.now(timezone(VIETNAM_UTC_OFFSET))
+            ).total_seconds(),
+            1,
+        )
         time.sleep(min(inbox_interval, delay_to_full_sync))
 
 
@@ -9095,8 +9053,6 @@ def _run_customer_region_scan(job_id, batch_size=20, max_message_pages=5):
                             profile_location = value.get('name', '') if isinstance(value, dict) else (value if isinstance(value, str) else '')
                         except (HTTPError, URLError, ValueError, KeyError) as exc:
                             logger.info('Meta location unavailable for customer %s: %s', customer.id, exc)
-                    if not location:
-                        location = extract_location_with_local_ai(combined_text, profile_location)
                     if not location and profile_location:
                         location = normalize_location_name(profile_location)
                     db.session.refresh(customer)
@@ -9146,7 +9102,7 @@ def _run_customer_region_scan(job_id, batch_size=20, max_message_pages=5):
                     continuation.start()
                 return
             job.status = 'warning' if remaining_total or skipped else 'success'
-            job.message = f'Đã hoàn tất lượt quét {scanned} khách; cập nhật khu vực {found}; bỏ qua {skipped}; còn {remaining_total} khách chưa có khu vực (có thể thiếu lịch sử hoặc không truy cập được).' 
+            job.message = f'Đã hoàn tất lượt quét {scanned} khách; cập nhật khu vực {found}; bỏ qua {skipped}; còn {remaining_total} khách chưa có khu vực (có thể thiếu lịch sử hoặc không truy cập được).'
             job.progress_message = job.message[:300]
             job.finished_at = datetime.utcnow()
             db.session.commit()
@@ -9170,10 +9126,9 @@ def should_restart_customer_region_scan(pending_after_cursor, pending_anywhere):
 def start_customer_region_scan(organization_id):
     if not get_facebook_token():
         return None, False
-    active_job = SyncJob.query.filter(
-        SyncJob.organization_id == organization_id,
-        SyncJob.status.in_(('queued', 'running')),
-    ).first()
+    active_job = find_active_sync_job(
+        organization_id, SYNC_TYPE_CUSTOMER_REGION_SCAN,
+    )
     if active_job:
         return active_job, False
     cursor = CustomerRegionScanCursor.query.filter_by(organization_id=organization_id).first()
@@ -9200,6 +9155,7 @@ def start_customer_region_scan(organization_id):
         cursor.updated_at = datetime.utcnow()
     job = SyncJob(
         id=str(uuid.uuid4()), organization_id=organization_id,
+        sync_type=SYNC_TYPE_CUSTOMER_REGION_SCAN,
         status='queued', message='Đang xếp hàng rà soát khu vực khách hàng...',
     )
     db.session.add(job)
@@ -9228,16 +9184,16 @@ def scan_customer_regions():
 def start_facebook_customer_sync(organization_id):
     if not get_facebook_token():
         return None, False
-    active_job = SyncJob.query.filter(
-        SyncJob.organization_id == organization_id,
-        SyncJob.status.in_(('queued', 'running')),
-    ).first()
+    active_job = find_active_sync_job(
+        organization_id, SYNC_TYPE_FACEBOOK_CUSTOMERS,
+    )
     if active_job:
         return active_job, False
 
     job = SyncJob(
         id=str(uuid.uuid4()),
         organization_id=organization_id,
+        sync_type=SYNC_TYPE_FACEBOOK_CUSTOMERS,
         status='queued',
         message='Đang xếp hàng đồng bộ Facebook...',
     )

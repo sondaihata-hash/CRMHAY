@@ -17,6 +17,7 @@ os.environ['CRM_ADMIN_PASSWORD'] = 'TestAdminPass123!'
 os.environ['CRM_ADMIN_RESET_PASSWORD'] = ''
 os.environ['FLASK_ENV'] = 'testing'
 os.environ['CRM_ENABLE_LOCAL_FACEBOOK_SCHEDULER'] = '0'
+os.environ['FACEBOOK_FETCH_PROFILE'] = 'false'
 os.environ.pop('KOYEB', None)
 os.environ.pop('RENDER', None)
 os.environ.pop('REDIS_URL', None)

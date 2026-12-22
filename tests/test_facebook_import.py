@@ -1,6 +1,6 @@
 import os
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 import unittest.mock as mock
@@ -1566,11 +1566,131 @@ def test_facebook_sync_skips_page_with_persistent_server_error():
     assert warnings == ['Broken Page (HTTP 500)']
 
 
-def test_local_facebook_sync_runs_on_three_hour_boundaries():
+def test_facebook_customer_sync_runs_at_vietnam_schedule_hours():
     from app import next_local_facebook_sync_time
 
-    assert next_local_facebook_sync_time(datetime(2026, 8, 1, 10, 12)) == datetime(2026, 8, 1, 12, 0)
-    assert next_local_facebook_sync_time(datetime(2026, 8, 1, 12, 0)) == datetime(2026, 8, 1, 15, 0)
+    vietnam_timezone = timezone(timedelta(hours=7))
+    assert next_local_facebook_sync_time(
+        datetime(2026, 8, 1, 10, 12),
+    ) == datetime(2026, 8, 1, 12, 0, tzinfo=vietnam_timezone)
+    assert next_local_facebook_sync_time(
+        datetime(2026, 8, 1, 12, 0, tzinfo=vietnam_timezone),
+    ) == datetime(2026, 8, 1, 18, 0, tzinfo=vietnam_timezone)
+    assert next_local_facebook_sync_time(
+        datetime(2026, 8, 1, 18, 0, tzinfo=vietnam_timezone),
+    ) == datetime(2026, 8, 2, 6, 0, tzinfo=vietnam_timezone)
+
+
+def test_active_sync_job_lookup_separates_customer_and_messenger_syncs():
+    from app import (
+        SyncJob, SYNC_TYPE_FACEBOOK_CUSTOMERS, SYNC_TYPE_MESSENGER_INBOX,
+        db, default_organization_id, find_active_sync_job,
+    )
+
+    messenger_id = str(uuid.uuid4())
+    customer_sync_id = str(uuid.uuid4())
+    with app.app_context():
+        organization_id = default_organization_id()
+        db.session.add(SyncJob(
+            id=messenger_id,
+            organization_id=organization_id,
+            sync_type=SYNC_TYPE_MESSENGER_INBOX,
+            status='running',
+            message='Đồng bộ hộp thư Messenger đang chạy...',
+        ))
+        db.session.commit()
+        assert find_active_sync_job(
+            organization_id, SYNC_TYPE_FACEBOOK_CUSTOMERS,
+        ) is None
+
+        db.session.add(SyncJob(
+            id=customer_sync_id,
+            organization_id=organization_id,
+            sync_type=SYNC_TYPE_FACEBOOK_CUSTOMERS,
+            status='running',
+            message='Page 1/7: đã quét 25 cuộc hội thoại',
+        ))
+        db.session.commit()
+        active_customer_sync = find_active_sync_job(
+            organization_id, SYNC_TYPE_FACEBOOK_CUSTOMERS,
+        )
+        assert active_customer_sync.id == customer_sync_id
+    with app.app_context():
+        SyncJob.query.filter(
+            SyncJob.id.in_([messenger_id, customer_sync_id]),
+        ).delete(synchronize_session=False)
+        db.session.commit()
+
+
+def test_customer_sync_can_start_while_messenger_sync_is_running():
+    from app import (
+        SyncJob, SYNC_TYPE_MESSENGER_INBOX, db, default_organization_id,
+        start_facebook_customer_sync,
+    )
+
+    messenger_id = str(uuid.uuid4())
+    with app.app_context():
+        organization_id = default_organization_id()
+        db.session.add(SyncJob(
+            id=messenger_id,
+            organization_id=organization_id,
+            sync_type=SYNC_TYPE_MESSENGER_INBOX,
+            status='running',
+            message='Đồng bộ hộp thư Messenger đang chạy...',
+        ))
+        db.session.commit()
+
+        with mock.patch('app.get_facebook_token', return_value='test-token'), \
+             mock.patch('app.threading.Thread') as thread:
+            job, started = start_facebook_customer_sync(organization_id)
+
+        assert started is True
+        assert job.sync_type == 'facebook_customers'
+        thread.assert_called_once()
+        SyncJob.query.filter(
+            SyncJob.id.in_([messenger_id, job.id]),
+        ).delete(synchronize_session=False)
+        db.session.commit()
+
+
+def test_sync_job_migration_adds_type_and_identifies_messenger_jobs():
+    from sqlalchemy import create_engine, inspect, text
+    from app import ensure_sync_job_columns
+
+    engine = create_engine('sqlite:///:memory:')
+    try:
+        with engine.begin() as connection:
+            connection.execute(text(
+                'CREATE TABLE sync_job ('
+                'id VARCHAR(36) PRIMARY KEY, status VARCHAR(20), message TEXT, '
+                'progress_current INTEGER NOT NULL DEFAULT 0, '
+                'progress_total INTEGER NOT NULL DEFAULT 0, '
+                'progress_message VARCHAR(300))'
+            ))
+            connection.execute(text(
+                'INSERT INTO sync_job (id, status, message, progress_message) '
+                'VALUES (:id, :status, :message, :progress_message)'
+            ), {
+                'id': 'messenger-job',
+                'status': 'running',
+                'message': 'Đồng bộ hộp thư Messenger: Page 3/7',
+                'progress_message': 'Đồng bộ hộp thư Messenger: Page 3/7',
+            })
+
+        ensure_sync_job_columns(engine)
+
+        columns = {
+            column['name']
+            for column in inspect(engine).get_columns('sync_job')
+        }
+        with engine.connect() as connection:
+            sync_type = connection.execute(text(
+                'SELECT sync_type FROM sync_job WHERE id = :id'
+            ), {'id': 'messenger-job'}).scalar_one()
+        assert 'sync_type' in columns
+        assert sync_type == 'messenger_inbox'
+    finally:
+        engine.dispose()
 
 
 def test_fetch_managed_facebook_messages_batches_conversations_per_request():
@@ -1682,8 +1802,7 @@ def test_fetch_managed_facebook_messages_returns_conversations_without_phone_for
     assert results[0]['phone'] == ''
 
 
-def test_sync_does_not_request_customer_profiles_by_default():
-    """PSID profile requests cause Graph API HTTP 400 for normal Page tokens."""
+def test_sync_can_disable_customer_profile_requests():
     import unittest.mock as mock
     from app import fetch_managed_facebook_messages
 
@@ -1713,11 +1832,21 @@ def test_sync_does_not_request_customer_profiles_by_default():
         return {}
 
     with mock.patch("app.fetch_facebook_json", side_effect=fake_fetch), \
-         mock.patch.dict("os.environ", {"FACEBOOK_PAGE_ACCESS_TOKEN": "tok"}, clear=False):
+         mock.patch.dict("os.environ", {
+             "FACEBOOK_PAGE_ACCESS_TOKEN": "tok",
+             "FACEBOOK_FETCH_PROFILE": "false",
+         }, clear=False):
         results = fetch_managed_facebook_messages(max_pages=1, max_conversations_per_page=10)
 
     assert len(results) == 1
     assert customer_id not in calls
+
+
+def test_customer_profile_fetch_is_enabled_by_default(monkeypatch):
+    from app import should_fetch_facebook_profiles
+
+    monkeypatch.delenv('FACEBOOK_FETCH_PROFILE', raising=False)
+    assert should_fetch_facebook_profiles() is True
 
 
 def test_sync_uses_customer_profile_location_when_message_has_no_location():
@@ -1795,26 +1924,26 @@ def test_sync_prefers_message_location_over_customer_profile_location():
     assert results[0]["location"] == "Hà Nội"
 
 
-def test_sync_uses_local_ai_location_extraction_with_profile_context():
+def test_sync_uses_profile_location_when_message_has_no_known_region():
     import unittest.mock as mock
     from app import fetch_managed_facebook_messages
 
-    page_id = 'PAGE_LOCAL_AI_LOCATION'
-    customer_id = 'CUSTOMER_LOCAL_AI_LOCATION'
+    page_id = 'PAGE_PROFILE_REGION'
+    customer_id = 'CUSTOMER_PROFILE_REGION'
 
     def fake_fetch(endpoint, token, extra_params=None):
         if endpoint == 'me/accounts':
             return {'data': [{'id': page_id, 'name': 'My Page', 'access_token': 'tok'}]}
         if endpoint == f'{page_id}/conversations':
             return {'data': [{
-                'id': 'CONV_LOCAL_AI_LOCATION',
+                'id': 'CONV_PROFILE_REGION',
                 'participants': {'data': [
                     {'id': page_id, 'name': 'My Page'},
                     {'id': customer_id, 'name': 'Customer'},
                 ]},
                 'messages': {'data': [{
                     'from': {'id': customer_id, 'name': 'Customer'},
-                    'message': 'Giao hàng giúp em ở xã Ninh Nhất nhé',
+                    'message': 'Chào shop, em muốn đặt hàng',
                     'created_time': '2026-08-01T10:00:00+0000',
                 }]},
             }], 'paging': {}}
@@ -1823,15 +1952,13 @@ def test_sync_uses_local_ai_location_extraction_with_profile_context():
         return {}
 
     with mock.patch('app.fetch_facebook_json', side_effect=fake_fetch), \
-         mock.patch('app.extract_location_with_local_ai', return_value='Xã Ninh Nhất, Ninh Bình') as extractor, \
          mock.patch.dict('os.environ', {
              'FACEBOOK_PAGE_ACCESS_TOKEN': 'tok',
              'FACEBOOK_FETCH_PROFILE': 'true',
          }, clear=False):
         results = fetch_managed_facebook_messages(max_pages=1, max_conversations_per_page=10)
 
-    assert results[0]['location'] == 'Xã Ninh Nhất, Ninh Bình'
-    extractor.assert_called_once_with('Giao hàng giúp em ở xã Ninh Nhất nhé', 'Ninh Bình')
+    assert results[0]['location'] == 'Ninh Bình'
 
 
 def test_sync_counts_failed_profile_requests_against_api_limit():

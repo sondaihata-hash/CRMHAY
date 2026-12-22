@@ -1,5 +1,4 @@
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -13,8 +12,6 @@ DEPLOYMENT_LOCK = INSTANCE_DIR / "deployment_in_progress"
 WATCHDOG_LOG = INSTANCE_DIR / "server.watchdog.log"
 SERVER_SCRIPT = BASE_DIR / "scripts" / "serve_crm.py"
 HEALTH_URL = "http://127.0.0.1:5000/healthz"
-OLLAMA_HEALTH_URL = "http://127.0.0.1:11434/api/tags"
-OLLAMA_LOG = INSTANCE_DIR / "ollama.watchdog.log"
 CHECK_INTERVAL = 5
 MAX_UNHEALTHY_CHECKS = 3
 STARTUP_GRACE_SECONDS = 90
@@ -70,56 +67,7 @@ def is_server_healthy():
         return False
 
 
-def is_ollama_healthy():
-    try:
-        with urlopen(OLLAMA_HEALTH_URL, timeout=3) as response:
-            return response.status == 200
-    except (OSError, URLError):
-        return False
-
-
-def start_ollama():
-    """Start the local Ollama API once; the app is never exposed publicly."""
-    executable = shutil.which('ollama')
-    if not executable:
-        bundled_executable = Path(
-            os.environ.get('LOCALAPPDATA', str(Path.home() / 'AppData' / 'Local'))
-        ) / 'Programs' / 'Ollama' / 'ollama.exe'
-        if bundled_executable.is_file():
-            executable = str(bundled_executable)
-    if not executable:
-        write_log('Ollama executable was not found; CRM will run without local AI.')
-        return None
-    creation_flags = (
-        getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        | getattr(subprocess, "DETACHED_PROCESS", 0)
-        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    )
-    with OLLAMA_LOG.open("a", encoding="utf-8") as log_file:
-        try:
-            process = subprocess.Popen(
-                [executable, 'serve'],
-                cwd=BASE_DIR,
-                stdin=subprocess.DEVNULL,
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
-                creationflags=creation_flags,
-            )
-        except OSError as error:
-            write_log(f"Could not start Ollama: {type(error).__name__}.")
-            return None
-    for _ in range(20):
-        if is_ollama_healthy():
-            write_log(f"Ollama API is ready (process {process.pid}).")
-            return process
-        time.sleep(1)
-    write_log('Ollama did not become ready; CRM will continue without local AI.')
-    return process
-
-
 def start_server():
-    if not is_ollama_healthy():
-        start_ollama()
     creation_flags = (
         getattr(subprocess, "CREATE_NO_WINDOW", 0)
         | getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -192,9 +140,6 @@ def main():
     singleton = acquire_singleton()
     if os.name == "nt" and singleton is None:
         return
-
-    if not is_ollama_healthy():
-        start_ollama()
 
     server_process = None
     unhealthy_checks = 0

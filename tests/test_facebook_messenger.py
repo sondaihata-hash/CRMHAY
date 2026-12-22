@@ -22,7 +22,6 @@ from app import (
     db,
     default_organization_id,
     extract_location,
-    extract_location_with_local_ai,
     normalize_location_name,
     persist_customer_region_if_blank,
     get_facebook_page_sales_assignments,
@@ -1226,29 +1225,6 @@ def test_customer_region_normalizes_common_vietnamese_places():
     assert extract_location('Mình ở Biên Hòa') == 'Biên Hòa, Đồng Nai'
     assert extract_location('Tôi ở Hà Nội') == 'Hà Nội'
     assert normalize_location_name('Ung Hoa') == 'Ứng Hòa, Hà Nội'
-
-
-def test_local_ai_can_use_meta_current_location_without_chat(monkeypatch):
-    class FakeResponse:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def read(self):
-            return json.dumps({
-                'response': json.dumps({'location': 'Ứng Hòa, Hà Nội'}),
-            }).encode('utf-8')
-
-    monkeypatch.setenv('CRM_LOCAL_AI_URL', 'http://127.0.0.1:11434/api/generate')
-    monkeypatch.setenv('CRM_LOCAL_AI_MODEL', 'qwen2.5:3b')
-    monkeypatch.setattr('app.urlopen', lambda *args, **kwargs: FakeResponse())
-
-    assert extract_location_with_local_ai(
-        '', 'Sống ở Ung Hoa, Ha Son Binh, Vietnam',
-    ) == 'Ứng Hòa, Hà Nội'
-
 
 
 def test_region_backfill_only_updates_blank_location():
