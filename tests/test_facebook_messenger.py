@@ -241,6 +241,39 @@ def test_messages_route_opens_inbox_and_adds_navigation_link():
     assert 'Nhắc việc' not in navigation
 
 
+
+def test_inbox_can_mark_unread_conversation_as_read_from_list_action():
+    fixture = create_inbox_fixture()
+    try:
+        with app.app_context():
+            conversation = db.session.get(
+                FacebookInboxConversation, fixture['conversation_id'],
+            )
+            conversation.is_unread = True
+            db.session.commit()
+
+        client = login_admin(app.test_client())
+        csrf = csrf_token(client, '/messages')
+        inbox = client.get('/messages')
+        html = inbox.get_data(as_text=True)
+        assert 'Đánh dấu đã đọc' in html
+
+        response = client.patch(
+            f"/api/messenger/conversations/{fixture['conversation_id']}",
+            json={'is_unread': False},
+            headers={'X-CSRF-Token': csrf},
+        )
+        assert response.status_code == 200
+        assert response.json['conversation']['is_unread'] is False
+        with app.app_context():
+            conversation = db.session.get(
+                FacebookInboxConversation, fixture['conversation_id'],
+            )
+            assert conversation.is_unread is False
+    finally:
+        cleanup_inbox_fixture(fixture)
+
+
 def test_sales_messenger_inbox_and_unread_count_are_assignment_scoped():
     fixture = create_inbox_fixture()
     other_fixture = create_inbox_fixture()
