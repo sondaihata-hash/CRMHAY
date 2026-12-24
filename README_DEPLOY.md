@@ -89,7 +89,8 @@ Sales, có thể xoá hoặc thay đổi biến `CRM_ADMIN_PASSWORD`; ứng dụ
 đè tài khoản Admin đã tồn tại.
 
 Sales đăng nhập tại cùng địa chỉ CRM. Admin vào **Tài khoản Sales** để tạo,
-khóa/mở khóa tài khoản và vào hồ sơ khách để phân công. Khách chưa phân công
+chỉnh sửa tên đăng nhập/tên hiển thị, đặt lại mật khẩu, khóa/mở khóa tài khoản
+và vào hồ sơ khách để phân công. Khách chưa phân công
 chỉ hiển thị cho Admin; khi chuyển khách, Sales cũ mất quyền xem khách và các
 đơn hàng lịch sử của khách đó.
 

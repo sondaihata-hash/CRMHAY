@@ -1,11 +1,12 @@
 import uuid
 import json
+from datetime import datetime, timedelta
 
 from sqlalchemy import create_engine, inspect, text
 
 from app import Customer, User, app, db
 from auth_helpers import csrf_token, login_admin
-from werkzeug.security import generate_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 
 def test_admin_can_create_and_rename_sales_with_display_name():
@@ -57,6 +58,198 @@ def test_admin_can_create_and_rename_sales_with_display_name():
                 ).delete(synchronize_session=False)
                 db.session.delete(sales)
                 db.session.commit()
+
+
+def test_admin_can_edit_sales_account_and_reset_password():
+    from app import (
+        AuditLog, LoginThrottle, default_organization_id, login_throttle_key,
+    )
+
+    suffix = uuid.uuid4().hex
+    username = f'edit_sales_{suffix}'
+    duplicate_username = f'other_sales_{suffix}'
+    password = 'OriginalSalesPassword123!'
+    with app.app_context():
+        organization_id = default_organization_id()
+        sales = User(
+            username=username,
+            full_name='Original Sales',
+            password_hash=generate_password_hash(password),
+            role='sales',
+            organization_id=organization_id,
+        )
+        duplicate = User(
+            username=duplicate_username,
+            full_name='Other Sales',
+            password_hash=generate_password_hash(password),
+            role='sales',
+            organization_id=organization_id,
+        )
+        db.session.add_all([sales, duplicate])
+        db.session.commit()
+        sales_id = sales.id
+        duplicate_id = duplicate.id
+        throttle_key = login_throttle_key(username, '127.0.0.1')
+        db.session.add(LoginThrottle(
+            throttle_key=throttle_key,
+            username=username,
+            ip_address='127.0.0.1',
+            failed_attempts=5,
+            locked_until=datetime.utcnow() + timedelta(minutes=10),
+        ))
+        db.session.commit()
+
+    client = login_admin(app.test_client())
+    token = csrf_token(client, '/admin/users')
+    try:
+        listing = client.get('/admin/users').get_data(as_text=True)
+        assert f'href="/admin/users/{sales_id}/edit"' in listing
+        page = client.get(f'/admin/users/{sales_id}/edit')
+        assert page.status_code == 200
+        assert 'Mật khẩu mới (không bắt buộc)' in page.get_data(as_text=True)
+        assert password not in page.get_data(as_text=True)
+
+        duplicate_response = client.post(
+            f'/admin/users/{sales_id}/edit',
+            data={
+                '_csrf_token': token,
+                'username': duplicate_username,
+                'full_name': 'Should Not Save',
+                'password': '',
+                'password_confirmation': '',
+                'is_active': '1',
+            },
+        )
+        assert duplicate_response.status_code == 400
+
+        invalid = client.post(
+            f'/admin/users/{sales_id}/edit',
+            data={
+                '_csrf_token': token,
+                'username': f'changed_{suffix}',
+                'full_name': 'Changed Sales',
+                'password': 'short',
+                'password_confirmation': 'short',
+                'is_active': '0',
+            },
+        )
+        assert invalid.status_code == 400
+
+        updated_password = 'NewSalesPassword123!'
+        updated = client.post(
+            f'/admin/users/{sales_id}/edit',
+            data={
+                '_csrf_token': token,
+                'username': f'  CHANGED_{suffix} ',
+                'full_name': 'Changed Sales',
+                'password': updated_password,
+                'password_confirmation': updated_password,
+                'is_active': '0',
+            },
+        )
+        assert updated.status_code == 302
+        with app.app_context():
+            sales = db.session.get(User, sales_id)
+            assert sales.username == f'changed_{suffix}'
+            assert sales.full_name == 'Changed Sales'
+            assert sales.is_active is False
+            assert check_password_hash(sales.password_hash, updated_password)
+            assert LoginThrottle.query.filter_by(
+                throttle_key=throttle_key,
+            ).first() is None
+            audit = AuditLog.query.filter_by(
+                resource_type='User',
+                resource_id=str(sales_id),
+                action='user.account_update',
+            ).one()
+            assert updated_password not in audit.details
+            unchanged_password_hash = sales.password_hash
+
+        no_password_change = client.post(
+            f'/admin/users/{sales_id}/edit',
+            data={
+                '_csrf_token': token,
+                'username': f'changed_{suffix}',
+                'full_name': 'Changed Sales',
+                'password': '',
+                'password_confirmation': '',
+                'is_active': '0',
+            },
+        )
+        assert no_password_change.status_code == 200
+        with app.app_context():
+            sales = db.session.get(User, sales_id)
+            assert sales.password_hash == unchanged_password_hash
+
+        enabled = client.post(
+            f'/admin/users/{sales_id}/edit',
+            data={
+                '_csrf_token': token,
+                'username': f'changed_{suffix}',
+                'full_name': 'Changed Sales',
+                'password': '',
+                'password_confirmation': '',
+                'is_active': '1',
+            },
+        )
+        assert enabled.status_code == 302
+        sales_client = app.test_client()
+        signed_in = sales_client.post(
+            '/login',
+            data={
+                'username': f'changed_{suffix}',
+                'password': updated_password,
+            },
+        )
+        assert signed_in.status_code == 302
+    finally:
+        with app.app_context():
+            AuditLog.query.filter_by(
+                resource_type='User',
+                resource_id=str(sales_id),
+            ).delete(synchronize_session=False)
+            db.session.delete(db.session.get(User, sales_id))
+            db.session.delete(db.session.get(User, duplicate_id))
+            LoginThrottle.query.filter_by(throttle_key=throttle_key).delete()
+            db.session.commit()
+
+
+def test_sales_cannot_edit_sales_accounts():
+    from app import default_organization_id
+
+    suffix = uuid.uuid4().hex
+    with app.app_context():
+        sales = User(
+            username=f'edit_sales_owner_{suffix}',
+            password_hash=generate_password_hash('SalesPassword123!'),
+            role='sales',
+            organization_id=default_organization_id(),
+        )
+        other_sales = User(
+            username=f'edit_sales_target_{suffix}',
+            password_hash=generate_password_hash('SalesPassword123!'),
+            role='sales',
+            organization_id=default_organization_id(),
+        )
+        db.session.add_all([sales, other_sales])
+        db.session.commit()
+        sales_id, other_sales_id = sales.id, other_sales.id
+
+    try:
+        client = app.test_client()
+        assert client.post(
+            '/login',
+            data={
+                'username': f'edit_sales_owner_{suffix}',
+                'password': 'SalesPassword123!',
+            },
+        ).status_code == 302
+        assert client.get(f'/admin/users/{other_sales_id}/edit').status_code == 403
+    finally:
+        with app.app_context():
+            db.session.delete(db.session.get(User, sales_id))
+            db.session.delete(db.session.get(User, other_sales_id))
+            db.session.commit()
 
 
 def test_user_migration_adds_full_name_to_legacy_table():

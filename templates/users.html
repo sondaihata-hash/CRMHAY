@@ -50,20 +50,20 @@
     <div class="customer-list-toolbar"><span>Danh sách tài khoản</span><span class="text-secondary">Sales chỉ thấy khách được giao</span></div>
     <div class="table-responsive"><table class="table mb-0 align-middle"><thead><tr><th>Tên Sales</th><th>Tên đăng nhập</th><th>Vai trò</th><th>Trạng thái</th><th>Lần đăng nhập cuối</th><th></th></tr></thead><tbody>
       {% for user in users %}<tr>
-        <td>
-          {% if user.role == 'sales' %}
-          <form action="{{ url_for('update_user_name', user_id=user.id) }}" method="post" class="d-flex gap-2">
-            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-            <input class="form-control form-control-sm" name="full_name" value="{{ user.full_name or '' }}" maxlength="200" placeholder="{{ user.username }}" aria-label="Tên Sales cho {{ user.username }}" required>
-            <button class="btn btn-sm btn-outline-primary text-nowrap" type="submit">Lưu tên</button>
-          </form>
-          {% else %}<span class="fw-semibold">{{ user.full_name or user.username }}</span>{% endif %}
-        </td>
+        <td><span class="fw-semibold">{{ user.full_name or user.username }}</span></td>
         <td class="fw-semibold">{{ user.username }}</td>
         <td><span class="badge-soft">{{ user.role|upper }}</span></td>
         <td>{{ 'Đang hoạt động' if user.is_active else 'Đã khóa' }}</td>
         <td>{{ user.last_login_at.strftime('%d/%m/%Y %H:%M') if user.last_login_at else 'Chưa đăng nhập' }}</td>
-        <td>{% if user.role == 'sales' %}<form action="{{ url_for('toggle_user', user_id=user.id) }}" method="post"><input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-secondary action-btn" type="submit">{{ 'Khóa' if user.is_active else 'Mở khóa' }}</button></form>{% endif %}</td>
+        <td>{% if user.role == 'sales' %}
+          <div class="d-flex flex-wrap gap-2">
+            <a class="btn btn-sm btn-outline-primary action-btn" href="{{ url_for('edit_user', user_id=user.id) }}">Sửa tài khoản</a>
+            <form action="{{ url_for('toggle_user', user_id=user.id) }}" method="post">
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-sm btn-outline-secondary action-btn" type="submit">{{ 'Khóa' if user.is_active else 'Mở khóa' }}</button>
+            </form>
+          </div>
+        {% endif %}</td>
       </tr>{% else %}<tr><td colspan="6" class="text-center text-secondary py-4">Chưa có tài khoản.</td></tr>{% endfor %}
     </tbody></table></div>
   </section>

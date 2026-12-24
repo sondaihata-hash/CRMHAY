@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from sqlalchemy import Integer, String, cast, func, inspect, literal, text
 from sqlalchemy.orm import selectinload
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
 from PIL import Image, ImageOps, UnidentifiedImageError
 import pytesseract
@@ -132,7 +132,8 @@ ADMIN_ENDPOINTS = {
     'settings', 'add_setting', 'edit_setting', 'sales_groups',
     'add_sales_group', 'delete_sales_group', 'update_sales_group_link',
     'sync_facebook_customers', 'sync_facebook_status', 'facebook_export',
-    'delete_customer', 'users', 'add_user', 'toggle_user', 'assign_customer',
+    'delete_customer', 'users', 'add_user', 'edit_user',
+    'toggle_user', 'assign_customer',
     'facebook_import_legacy', 'reminders', 'complete_reminder', 'audit_logs',
     'save_commission_sheet', 'sync_commission_sheet', 'map_commission_employee',
     'override_order_commission', 'save_facebook_webhook_settings',
@@ -1443,6 +1444,99 @@ def add_user():
         db.session.commit()
         flash('Đã tạo tài khoản Sales.', 'success')
     return redirect(url_for('users'))
+
+
+@app.route('/admin/users/<int:user_id>/edit', methods=['GET', 'POST'])
+@admin_required
+def edit_user(user_id):
+    user = visible_user_query().filter(
+        User.id == user_id,
+        User.role == 'sales',
+    ).first_or_404()
+    form = {
+        'username': user.username,
+        'full_name': user.full_name or '',
+        'is_active': '1' if user.is_active else '0',
+    }
+
+    if request.method == 'POST':
+        form.update({
+            'username': (request.form.get('username') or '').strip().lower(),
+            'full_name': (request.form.get('full_name') or '').strip(),
+            'is_active': request.form.get('is_active') or '',
+        })
+        password = request.form.get('password') or ''
+        password_confirmation = request.form.get('password_confirmation') or ''
+        if (
+            not form['username']
+            or len(form['username']) > 120
+            or not form['full_name']
+            or len(form['full_name']) > 200
+            or form['is_active'] not in {'0', '1'}
+            or (password and len(password) < 12)
+        ):
+            flash(
+                'Kiểm tra tên đăng nhập, tên Sales, trạng thái và mật khẩu '
+                '(mật khẩu mới cần ít nhất 12 ký tự).',
+                'danger',
+            )
+            return render_template('edit_user.html', user=user, form=form), 400
+        if bool(password) != bool(password_confirmation) or password != password_confirmation:
+            flash('Mật khẩu mới và phần xác nhận không khớp.', 'danger')
+            return render_template('edit_user.html', user=user, form=form), 400
+
+        duplicate = User.query.filter(
+            func.lower(User.username) == form['username'],
+            User.id != user.id,
+        ).first()
+        if duplicate:
+            flash('Tên đăng nhập đã được sử dụng.', 'danger')
+            return render_template('edit_user.html', user=user, form=form), 400
+
+        username_changed = user.username != form['username']
+        full_name_changed = user.full_name != form['full_name']
+        active_changed = user.is_active != (form['is_active'] == '1')
+        password_changed = bool(password)
+        if not any((
+            username_changed,
+            full_name_changed,
+            active_changed,
+            password_changed,
+        )):
+            flash('Không có thông tin nào thay đổi.', 'info')
+            return render_template('edit_user.html', user=user, form=form)
+
+        previous_username = user.username
+        user.username = form['username']
+        user.full_name = form['full_name']
+        user.is_active = form['is_active'] == '1'
+        if password_changed:
+            user.password_hash = generate_password_hash(password)
+        if password_changed or username_changed:
+            LoginThrottle.query.filter(
+                func.lower(LoginThrottle.username).in_({
+                    previous_username.lower(),
+                    form['username'],
+                }),
+            ).delete(synchronize_session=False)
+        record_audit('user.account_update', 'User', user.id, {
+            'username_changed': username_changed,
+            'full_name_changed': full_name_changed,
+            'is_active_changed': active_changed,
+            'is_active': user.is_active,
+            'password_changed': password_changed,
+        }, organization_id=user.organization_id)
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            flash('Tên đăng nhập đã được sử dụng.', 'danger')
+            return render_template('edit_user.html', user=user, form=form), 400
+
+        flash('Đã cập nhật tài khoản Sales.', 'success')
+        return redirect(url_for('users'))
+
+    return render_template('edit_user.html', user=user, form=form)
 
 
 @app.route('/admin/users/<int:user_id>/name', methods=['POST'])

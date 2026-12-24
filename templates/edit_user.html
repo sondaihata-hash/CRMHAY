@@ -1,0 +1,45 @@
+{% extends 'base.html' %}
+{% block content %}
+  <div class="section-header d-flex justify-content-between flex-wrap">
+    <div>
+      <p class="kpi-label mb-2">Quản trị đội ngũ</p>
+      <h1 class="page-title">Chỉnh sửa tài khoản Sales</h1>
+    </div>
+    <a class="btn secondary-btn text-decoration-none" href="{{ url_for('users') }}">Quay lại danh sách</a>
+  </div>
+
+  <section class="panel p-3 p-md-4">
+    <p class="text-secondary">Tài khoản: <strong>{{ user.full_name or user.username }}</strong> · Vai trò Sales</p>
+    <form method="post" class="row g-3">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <div class="col-md-6">
+        <label class="form-label fw-semibold" for="full_name">Tên Sales</label>
+        <input class="form-control" id="full_name" name="full_name" value="{{ form.full_name }}" maxlength="200" required>
+      </div>
+      <div class="col-md-6">
+        <label class="form-label fw-semibold" for="username">Tên đăng nhập</label>
+        <input class="form-control" id="username" name="username" value="{{ form.username }}" maxlength="120" autocomplete="username" required>
+      </div>
+      <div class="col-md-6">
+        <label class="form-label fw-semibold" for="password">Mật khẩu mới (không bắt buộc)</label>
+        <input class="form-control" id="password" name="password" type="password" minlength="12" autocomplete="new-password">
+        <div class="form-text">Để trống nếu không đổi mật khẩu. Mật khẩu mới cần ít nhất 12 ký tự; hãy gửi cho Sales qua kênh riêng.</div>
+      </div>
+      <div class="col-md-6">
+        <label class="form-label fw-semibold" for="password_confirmation">Nhập lại mật khẩu mới</label>
+        <input class="form-control" id="password_confirmation" name="password_confirmation" type="password" minlength="12" autocomplete="new-password">
+      </div>
+      <div class="col-md-6">
+        <label class="form-label fw-semibold" for="is_active">Trạng thái tài khoản</label>
+        <select class="form-select" id="is_active" name="is_active" required>
+          <option value="1" {% if form.is_active == '1' %}selected{% endif %}>Đang hoạt động</option>
+          <option value="0" {% if form.is_active == '0' %}selected{% endif %}>Đã khóa</option>
+        </select>
+      </div>
+      <div class="col-12 d-flex flex-wrap gap-2">
+        <button class="btn primary-btn" type="submit">Lưu thay đổi</button>
+        <a class="btn secondary-btn text-decoration-none" href="{{ url_for('users') }}">Hủy</a>
+      </div>
+    </form>
+  </section>
+{% endblock %}

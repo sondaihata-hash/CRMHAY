@@ -22,9 +22,11 @@
 3. Bấm "Tạo Sales"
 4. Ghi lại tên đăng nhập và mật khẩu để cấp cho Sales
 
-### Chỉnh sửa tên Sales
-- Sửa tên ở cột "Tên Sales" trong danh sách tài khoản rồi bấm "Lưu tên".
-- Tên hiển thị được dùng trong các danh sách phân công; tên đăng nhập không thay đổi.
+### Chỉnh sửa tài khoản hoặc đặt lại mật khẩu
+1. Chọn "Sửa tài khoản" tại dòng Sales cần cập nhật.
+2. Có thể sửa tên hiển thị, tên đăng nhập và trạng thái hoạt động.
+3. Để đặt lại mật khẩu, nhập mật khẩu mới và xác nhận lại; mật khẩu cần tối thiểu 12 ký tự. Để trống cả hai ô nếu không đổi mật khẩu.
+4. Bấm "Lưu thay đổi". Gửi mật khẩu mới cho Sales qua kênh riêng; hệ thống không ghi mật khẩu vào nhật ký quản trị.
 
 ### Luân phiên Sales nhận khách Hà Nội
 - Trong mục "Tài khoản Sales", chọn từ 2 Sales đang hoạt động trở lên ở phần "Luân phiên Sales nhận khách Hà Nội".
