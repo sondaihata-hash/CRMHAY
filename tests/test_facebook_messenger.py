@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, inspect, text
 from app import (
     Customer,
     AuditLog,
+    Notification,
     FacebookInboxConversation,
     FacebookInboxMessage,
     FacebookInboxPage,
@@ -712,6 +713,92 @@ def test_facebook_inbox_sync_links_same_phone_across_pages_without_duplicate_cus
                 FacebookInboxPage.organization_id == organization_id,
                 FacebookInboxPage.page_id.in_(page_ids),
             ).delete(synchronize_session=False)
+            customer = db.session.get(Customer, customer_id)
+            if customer:
+                db.session.delete(customer)
+            db.session.commit()
+
+
+def test_facebook_inbox_keeps_canonical_identity_for_multiple_threads():
+    suffix = uuid.uuid4().hex
+    page_id = f'MULTI_THREAD_PAGE_{suffix}'
+    primary_conversation_id = f'MULTI_THREAD_PRIMARY_{suffix}'
+    secondary_conversation_id = f'MULTI_THREAD_SECONDARY_{suffix}'
+    primary_participant_id = f'MULTI_THREAD_PSID_A_{suffix}'
+    secondary_participant_id = f'MULTI_THREAD_PSID_B_{suffix}'
+    with app.app_context():
+        organization_id = default_organization_id()
+        customer = Customer(
+            organization_id=organization_id,
+            name=f'Multi-thread customer {suffix}',
+            facebook_id=primary_participant_id,
+            conversation_id=primary_conversation_id,
+            phone='0901234567',
+            phone_source_page_id=page_id,
+            source='facebook',
+        )
+        db.session.add(customer)
+        db.session.flush()
+        customer_id = customer.id
+        db.session.add_all([
+            FacebookInboxConversation(
+                organization_id=organization_id,
+                page_id=page_id,
+                page_name='Multi-thread page',
+                conversation_id=primary_conversation_id,
+                customer_id=customer_id,
+                participant_id=primary_participant_id,
+                participant_name='Primary identity',
+            ),
+            FacebookInboxConversation(
+                organization_id=organization_id,
+                page_id=page_id,
+                page_name='Multi-thread page',
+                conversation_id=secondary_conversation_id,
+                customer_id=customer_id,
+                participant_id=secondary_participant_id,
+                participant_name='Secondary identity',
+            ),
+        ])
+        db.session.commit()
+
+    try:
+        page = {'id': page_id, 'name': 'Multi-thread page'}
+        with app.app_context():
+            for conversation_id, participant_id in (
+                (primary_conversation_id, primary_participant_id),
+                (secondary_conversation_id, secondary_participant_id),
+                (primary_conversation_id, primary_participant_id),
+                (secondary_conversation_id, secondary_participant_id),
+            ):
+                upsert_facebook_inbox_conversation(
+                    organization_id,
+                    page,
+                    {
+                        'id': conversation_id,
+                        'participants': {'data': [
+                            {'id': page_id, 'name': 'Multi-thread page'},
+                            {'id': participant_id, 'name': 'Customer'},
+                        ]},
+                        'messages': {'data': []},
+                    },
+                )
+            saved_customer = db.session.get(Customer, customer_id)
+            assert saved_customer.facebook_id == primary_participant_id
+            assert saved_customer.conversation_id == primary_conversation_id
+            assert Notification.query.filter_by(
+                customer_id=customer_id,
+                event_type='customer_updated',
+            ).count() == 0
+    finally:
+        with app.app_context():
+            FacebookInboxConversation.query.filter_by(
+                organization_id=organization_id,
+                page_id=page_id,
+            ).delete(synchronize_session=False)
+            Notification.query.filter_by(customer_id=customer_id).delete(
+                synchronize_session=False,
+            )
             customer = db.session.get(Customer, customer_id)
             if customer:
                 db.session.delete(customer)

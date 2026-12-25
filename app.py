@@ -3004,8 +3004,10 @@ def upsert_facebook_inbox_conversation(
                 not customer.name or customer.name == 'Khách hàng Facebook'
             ):
                 customer.name = participant_name
-            customer.facebook_id = participant_id or customer.facebook_id
-            customer.conversation_id = conversation_id
+            # Keep one canonical customer identity; each inbox thread retains
+            # its own Facebook IDs on FacebookInboxConversation.
+            customer.facebook_id = customer.facebook_id or participant_id
+            customer.conversation_id = customer.conversation_id or conversation_id
             customer.source = 'facebook'
             if not customer.page_name:
                 customer.page_name = page_name
