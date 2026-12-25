@@ -2306,6 +2306,12 @@ def assign_customer_to_facebook_page(customer, page_id, assigned_user_id):
         customer.auto_assigned_page_id = None
 
 
+def facebook_phone_matches_customer(customer, phone):
+    customer_phone, _ = normalize_order_phone(customer.phone)
+    incoming_phone, _ = normalize_order_phone(phone)
+    return bool(customer_phone and customer_phone == incoming_phone)
+
+
 def update_customer_facebook_phone_source(
     customer, page_id, page_name, phone, phone_source_at,
     page_sales_assignments,
@@ -2315,10 +2321,21 @@ def update_customer_facebook_phone_source(
     if not page_id or not phone or not phone_source_at:
         return False
     current_source_at = parse_facebook_message_time(customer.phone_source_at)
-    if current_source_at and phone_source_at < current_source_at:
+    same_phone = facebook_phone_matches_customer(customer, phone)
+    if same_phone:
+        if current_source_at and (
+            phone_source_at > current_source_at
+            or (
+                phone_source_at == current_source_at
+                and customer.phone_source_page_id
+            )
+        ):
+            return False
+    elif current_source_at and phone_source_at <= current_source_at:
         return False
 
-    customer.phone = phone
+    if not same_phone:
+        customer.phone = phone
     customer.phone_source_page_id = page_id
     customer.phone_source_at = phone_source_at
     customer.page_name = page_name or customer.page_name
@@ -2331,7 +2348,7 @@ def update_customer_facebook_phone_source(
     return True
 
 
-def find_facebook_customer_by_phone(organization_id, phone, page_id=None):
+def find_facebook_customer_by_phone(organization_id, phone):
     _, phone_variants = normalize_order_phone(phone)
     if not phone_variants:
         return None
@@ -2339,14 +2356,20 @@ def find_facebook_customer_by_phone(organization_id, phone, page_id=None):
         Customer.organization_id == organization_id,
         normalized_customer_phone_expression().in_(phone_variants),
     ).order_by(Customer.id).all()
-    if page_id:
-        page_matches = [
-            customer for customer in customers
-            if customer.phone_source_page_id == str(page_id)
-        ]
-        if page_matches:
-            return page_matches[0]
-    return customers[0] if customers else None
+    if not customers:
+        return None
+
+    def phone_source_order(customer):
+        source_at = parse_facebook_message_time(customer.phone_source_at)
+        created_at = parse_facebook_message_time(customer.created_at)
+        return (
+            source_at is None,
+            source_at or datetime.max,
+            created_at or datetime.max,
+            customer.id,
+        )
+
+    return min(customers, key=phone_source_order)
 
 
 def import_facebook_messages(messages, commit=True, page_sales_assignments=None):
@@ -2378,7 +2401,7 @@ def import_facebook_messages(messages, commit=True, page_sales_assignments=None)
             ).first()
         if customer is None and payload['phone']:
             customer = find_facebook_customer_by_phone(
-                active_organization_id(), payload['phone'], page_id,
+                active_organization_id(), payload['phone'],
             )
             matched_by_phone = customer is not None
         if customer is None and not payload.get('facebook_id'):
@@ -2444,6 +2467,20 @@ def import_facebook_messages(messages, commit=True, page_sales_assignments=None)
                 and customer.phone_source_page_id
                 and customer.phone_source_page_id != page_id
             ):
+                if (
+                    payload['phone']
+                    and phone_source_at
+                    and page_id
+                    and facebook_phone_matches_customer(customer, payload['phone'])
+                ):
+                    update_customer_facebook_phone_source(
+                        customer,
+                        page_id,
+                        payload['page_name'],
+                        payload['phone'],
+                        phone_source_at,
+                        page_sales_assignments,
+                    )
                 incoming_message_at = parse_facebook_message_time(
                     payload['last_message_date'],
                 )
@@ -2954,7 +2991,7 @@ def upsert_facebook_inbox_conversation(
             customer = existing_customer
     if customer is None and latest_phone:
         customer = find_facebook_customer_by_phone(
-            organization_id, latest_phone, page_id,
+            organization_id, latest_phone,
         )
         matched_by_phone = customer is not None
     previous_profile = None
@@ -3043,7 +3080,10 @@ def upsert_facebook_inbox_conversation(
     if mark_unread:
         inbox_conversation.is_unread = True
 
-    if customer and latest_phone and not profile_is_linked_from_another_page:
+    if customer and latest_phone and (
+        not profile_is_linked_from_another_page
+        or facebook_phone_matches_customer(customer, latest_phone)
+    ):
         update_customer_facebook_phone_source(
             customer,
             page_id,
