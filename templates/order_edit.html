@@ -49,8 +49,8 @@
 
     <div class="row g-3 mb-3">
       <div class="col-md-3">
-        <label class="form-label" for="discount-amount">Chiết khấu</label>
-        <input class="form-control" id="discount-amount" name="discount_amount" type="number" min="0" step="any" value="{{ order.discount_amount or 0 }}">
+        <label class="form-label" for="discount-percentage">Chiết khấu (%)</label>
+        <input class="form-control" id="discount-percentage" name="discount_percentage" type="number" min="0" max="100" step="0.01" value="{{ discount_percentage }}">
       </div>
       <div class="col-md-3">
         <label class="form-label" for="vat-amount">VAT</label>
@@ -86,7 +86,8 @@
         const unitPrice = Number(row.querySelector('[name="unit_price"]').value) || 0;
         return sum + quantity * unitPrice;
       }, 0);
-      const discount = Number(document.getElementById('discount-amount').value) || 0;
+      const discountPercentage = Number(document.getElementById('discount-percentage').value) || 0;
+      const discount = Math.round(subtotal * discountPercentage / 100);
       const vat = Number(document.getElementById('vat-amount').value) || 0;
       const deposit = Number(document.getElementById('deposit-amount').value) || 0;
       const paid = Number(document.getElementById('paid-amount').value) || 0;

@@ -5847,8 +5847,20 @@ def parse_vnd_amount(value, label):
     return int(rounded_amount)
 
 
-def calculate_order_total(items, discount_amount, vat_amount):
-    subtotal = sum(
+def parse_discount_percentage(value):
+    if isinstance(value, bool):
+        raise ValueError('Chiết khấu phải là phần trăm từ 0 đến 100.')
+    try:
+        percentage = Decimal(str(value or 0))
+    except (InvalidOperation, TypeError, ValueError) as error:
+        raise ValueError('Chiết khấu phải là phần trăm hợp lệ.') from error
+    if not percentage.is_finite() or percentage < 0 or percentage > 100:
+        raise ValueError('Chiết khấu phải nằm trong khoảng 0 đến 100%.')
+    return percentage
+
+
+def calculate_order_subtotal(items):
+    return sum(
         (
             Decimal(str(item.quantity or 0))
             * Decimal(str(item.unit_price or 0))
@@ -5856,6 +5868,35 @@ def calculate_order_total(items, discount_amount, vat_amount):
         ),
         Decimal('0'),
     )
+
+
+def calculate_discount_amount(items, percentage):
+    percentage = parse_discount_percentage(percentage)
+    subtotal = calculate_order_subtotal(items)
+    try:
+        amount = (subtotal * percentage / Decimal('100')).quantize(
+            Decimal('1'),
+            rounding=ROUND_HALF_UP,
+        )
+    except InvalidOperation as error:
+        raise ValueError('Chiết khấu vượt quá giới hạn cho phép.') from error
+    if amount > MAX_VND_AMOUNT:
+        raise ValueError('Chiết khấu vượt quá giới hạn cho phép.')
+    return int(amount)
+
+
+def order_discount_percentage(items, discount_amount):
+    subtotal = calculate_order_subtotal(items)
+    if subtotal <= 0:
+        return Decimal('0')
+    percentage = (
+        Decimal(str(discount_amount or 0)) * Decimal('100') / subtotal
+    ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    return min(percentage, Decimal('100'))
+
+
+def calculate_order_total(items, discount_amount, vat_amount):
+    subtotal = calculate_order_subtotal(items)
     total = max(
         subtotal - Decimal(str(discount_amount or 0)) + Decimal(str(vat_amount or 0)),
         Decimal('0'),
@@ -5972,8 +6013,8 @@ def create_order(customer_id):
         }
     if request.method == 'POST':
         try:
-            discount_amount = parse_vnd_amount(
-                request.form.get('discount_amount'), 'Chiết khấu',
+            discount_percentage = parse_discount_percentage(
+                request.form.get('discount_percentage'),
             )
             vat_amount = parse_vnd_amount(request.form.get('vat_amount'), 'VAT')
             deposit_amount = parse_vnd_amount(
@@ -6002,6 +6043,10 @@ def create_order(customer_id):
             flash('Hãy nhập ít nhất một sản phẩm.', 'danger')
             return redirect(url_for('create_order', customer_id=customer_id))
         try:
+            discount_amount = calculate_discount_amount(
+                items,
+                discount_percentage,
+            )
             total_amount = calculate_order_total(
                 items, discount_amount, vat_amount,
             )
@@ -6102,6 +6147,7 @@ def create_order(customer_id):
         customer=customer,
         now=datetime.utcnow,
         source_order=None,
+        discount_percentage=Decimal('0'),
         order_items=[None],
         order_company_profile=get_order_company_profile(active_organization_id()),
     )
@@ -6119,6 +6165,10 @@ def recreate_order(order_id):
         customer=source_order.customer,
         now=datetime.utcnow,
         source_order=source_order,
+        discount_percentage=order_discount_percentage(
+            source_order.items,
+            source_order.discount_amount,
+        ),
         order_items=source_order.items or [None],
         order_company_profile=get_order_company_profile(active_organization_id()),
     )
@@ -6141,13 +6191,47 @@ def edit_order(order_id):
             flash('Trạng thái đơn hàng không hợp lệ.', 'danger')
             return redirect(url_for('edit_order', order_id=order.id))
         try:
-            discount_amount = parse_vnd_amount(request.form.get('discount_amount'), 'Chiết khấu')
+            discount_percentage = parse_discount_percentage(
+                request.form.get('discount_percentage'),
+            )
             vat_amount = parse_vnd_amount(request.form.get('vat_amount'), 'VAT')
             deposit_amount = parse_vnd_amount(
                 request.form.get('deposit_amount'), 'Tiền đặt cọc',
             )
             paid_amount = parse_vnd_amount(request.form.get('paid_amount'), 'Số tiền đã thu')
             items = parse_order_items(request.form)
+            old_items = [
+                (
+                    item.product_code or '',
+                    item.product_name,
+                    item.unit or '',
+                    item.quantity,
+                    item.unit_price,
+                )
+                for item in order.items
+            ]
+            new_items = [
+                (
+                    item.product_code or '',
+                    item.product_name,
+                    item.unit or '',
+                    item.quantity,
+                    item.unit_price,
+                )
+                for item in items
+            ]
+            discount_amount = calculate_discount_amount(
+                items,
+                discount_percentage,
+            )
+            if (
+                new_items == old_items
+                and discount_percentage == order_discount_percentage(
+                    order.items,
+                    order.discount_amount,
+                )
+            ):
+                discount_amount = order.discount_amount
             total_amount = calculate_order_total(
                 items, discount_amount, vat_amount,
             )
@@ -6157,20 +6241,6 @@ def edit_order(order_id):
             flash(str(error), 'danger')
             return redirect(url_for('edit_order', order_id=order.id))
 
-        old_items = [
-            (
-                item.product_code or '',
-                item.product_name,
-                item.unit or '',
-                item.quantity,
-                item.unit_price,
-            )
-            for item in order.items
-        ]
-        new_items = [
-            (item.product_code or '', item.product_name, item.unit or '', item.quantity, item.unit_price)
-            for item in items
-        ]
         note = (request.form.get('note') or '').strip()
         production_details_changed = old_items != new_items or (order.note or '') != note
         financial_details_changed = (
@@ -6237,7 +6307,15 @@ def edit_order(order_id):
         update_customer_points(order.customer_id)
         flash(f'Đã cập nhật đơn {order.code}.', 'success')
         return redirect(url_for('order_document', order_id=order.id))
-    return render_template('order_edit.html', order=order, order_statuses=ORDER_STATUSES)
+    return render_template(
+        'order_edit.html',
+        order=order,
+        order_statuses=ORDER_STATUSES,
+        discount_percentage=order_discount_percentage(
+            order.items,
+            order.discount_amount,
+        ),
+    )
 
 
 @app.route('/orders/<int:order_id>/delete', methods=['POST'])

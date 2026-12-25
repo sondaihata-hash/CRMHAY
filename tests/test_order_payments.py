@@ -317,7 +317,7 @@ def test_editing_order_cancels_pending_payos_link_and_keeps_payment_history(monk
                 '_csrf_token': token,
                 'status': 'Mới',
                 'delivery_address': '',
-                'discount_amount': '0',
+                'discount_percentage': '0',
                 'vat_amount': '0',
                 'paid_amount': '20000',
                 'note': '',
