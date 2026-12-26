@@ -7890,6 +7890,17 @@ def ai_marketing_creative_auto():
     topic = str(payload.get('topic') or '').strip()
     brand = str(payload.get('brand') or 'IHATA').strip().upper()
     try:
+        draft_id = int(payload.get('draft_id') or 0)
+    except (TypeError, ValueError):
+        draft_id = 0
+    if draft_id:
+        draft = MarketingContentDraft.query.filter_by(
+            id=draft_id, organization_id=active_organization_id(),
+        ).first()
+        if not draft:
+            return jsonify({'ok': False, 'message': 'Không tìm thấy bản nháp trong CRM.'}), 404
+        topic = 'Bài đăng: ' + draft.title + '. Chủ đề: ' + draft.topic + '. Nội dung: ' + draft.body[:1800]
+    try:
         width, steps = int(payload.get('size') or 512), int(payload.get('steps') or 20)
     except (TypeError, ValueError):
         return jsonify({'ok': False, 'message': 'Thông số ảnh không hợp lệ.'}), 400
