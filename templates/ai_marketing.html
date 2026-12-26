@@ -1,0 +1,116 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="section-header">
+  <div>
+    <p class="kpi-label mb-2">AI MARKETING</p>
+    <h1 class="page-title">Trung tâm AI Marketing</h1>
+    <p class="text-secondary mt-2 mb-0">Nghiên cứu, tạo nội dung và duyệt bài trước khi xuất bản.</p>
+  </div>
+  <span class="badge text-bg-success align-self-start">Chế độ duyệt thủ công</span>
+</div>
+
+<div class="row g-3 mb-4">
+  <div class="col-md-4"><div class="kpi-card h-100"><div class="kpi-label">Fanpage đang kết nối</div><div class="kpi-value">{{ pages|length }}/7</div><small class="text-secondary">Chỉ chọn Page thuộc tổ chức hiện tại.</small></div></div>
+  <div class="col-md-4"><div class="kpi-card h-100"><div class="kpi-label">Bản nháp chờ duyệt</div><div class="kpi-value">{{ drafts|selectattr('status', 'equalto', 'pending_review')|list|length }}</div><small class="text-secondary">Không bài nào tự đăng khi chưa duyệt.</small></div></div>
+  <div class="col-md-4"><div class="kpi-card h-100"><div class="kpi-label">Tần suất mục tiêu</div><div class="kpi-value">1 bài/ngày</div><small class="text-secondary">Áp dụng cho kế hoạch nội dung; lịch tự động sẽ triển khai ở giai đoạn tiếp.</small></div></div>
+</div>
+
+<section class="panel p-3 p-md-4 mb-4">
+  <div class="d-flex justify-content-between flex-wrap gap-2">
+    <div>
+      <p class="kpi-label mb-2">Bước 1 · Tạo nội dung</p>
+      <h2 class="section-title">AI viết bản nháp</h2>
+      <p class="text-secondary mt-2">Dùng Ollama cục bộ, không gửi nội dung sang OpenAI hoặc Google API. AI không được tự bịa giá, khuyến mãi hay cam kết sản phẩm.</p>
+    </div>
+    <span class="badge text-bg-light align-self-start">Media: Hybrid · giai đoạn kết nối kho ảnh/video tiếp theo</span>
+  </div>
+  <form method="post" action="{{ url_for('ai_marketing_generate') }}" class="mt-3">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <div class="mb-3">
+      <label class="form-label fw-semibold" for="marketing-topic">Chủ đề hoặc mục tiêu bài đăng</label>
+      <textarea class="form-control" id="marketing-topic" name="topic" rows="3" maxlength="500" required placeholder="Ví dụ: Giới thiệu ưu điểm thẩm mỹ của sơn đá tự nhiên IHATA cho mặt tiền biệt thự."></textarea>
+    </div>
+    <div class="mb-3">
+      <label class="form-label fw-semibold">Fanpage nhận nội dung</label>
+      {% if pages %}
+      <div class="row g-2">
+        {% for page in pages %}
+        <div class="col-md-6 col-lg-4">
+          <label class="border rounded p-2 d-flex gap-2 align-items-center h-100">
+            <input class="form-check-input mt-0" type="checkbox" name="page_ids" value="{{ page.page_id }}" checked>
+            <span>{{ page.page_name }}</span>
+          </label>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="alert alert-warning mb-0">Chưa có Fanpage được đồng bộ. Hãy kết nối Page trong Cấu hình Messenger trước.</div>
+      {% endif %}
+    </div>
+    <div class="row g-3 align-items-end">
+      <div class="col-md-6">
+        <label class="form-label fw-semibold" for="marketing-schedule">Ngày dự kiến đăng (tùy chọn)</label>
+        <input class="form-control" id="marketing-schedule" type="datetime-local" name="scheduled_at">
+      </div>
+      <div class="col-md-6 d-grid">
+        <button class="btn primary-btn" {% if not pages %}disabled{% endif %}>Tạo bản nháp bằng AI</button>
+      </div>
+    </div>
+  </form>
+</section>
+
+<section class="panel p-3 p-md-4">
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div>
+      <p class="kpi-label mb-2">Bước 2 · Kiểm duyệt</p>
+      <h2 class="section-title">Nội dung đã tạo</h2>
+    </div>
+    <span class="small text-secondary">Tối đa 50 bản nháp gần nhất</span>
+  </div>
+  {% if drafts %}
+    {% for draft in drafts %}
+    <article class="border rounded p-3 mb-3">
+      <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap">
+        <div>
+          <h3 class="h5 mb-1">{{ draft.title }}</h3>
+          <div class="small text-secondary">Chủ đề: {{ draft.topic }} · Tạo lúc {{ draft.created_at.strftime('%d/%m/%Y %H:%M') if draft.created_at else '—' }}</div>
+        </div>
+        {% if draft.status == 'pending_review' %}<span class="badge text-bg-warning">Chờ duyệt</span>
+        {% elif draft.status == 'approved' %}<span class="badge text-bg-success">Đã duyệt · Chưa đăng</span>
+        {% elif draft.status == 'rejected' %}<span class="badge text-bg-secondary">Đã từ chối</span>
+        {% else %}<span class="badge text-bg-light">{{ draft.status }}</span>{% endif %}
+      </div>
+      <div class="small text-secondary mt-2">Page ID mục tiêu: {{ draft.target_page_ids }}</div>
+      {% if draft.status == 'pending_review' %}
+      <form method="post" action="{{ url_for('ai_marketing_review', draft_id=draft.id) }}" class="mt-3">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="save">
+        <label class="form-label small fw-semibold">Tiêu đề có thể chỉnh sửa</label>
+        <input class="form-control mb-2" name="title" maxlength="240" value="{{ draft.title }}" required>
+        <label class="form-label small fw-semibold">Nội dung có thể chỉnh sửa</label>
+        <textarea class="form-control" name="body" rows="7" maxlength="12000" required>{{ draft.body }}</textarea>
+        <button class="btn btn-outline-primary btn-sm mt-2">Lưu chỉnh sửa</button>
+      </form>
+      <div class="d-flex gap-2 mt-3">
+        <form method="post" action="{{ url_for('ai_marketing_review', draft_id=draft.id) }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="action" value="approve">
+          <button class="btn btn-success btn-sm">Duyệt nội dung</button>
+        </form>
+        <form method="post" action="{{ url_for('ai_marketing_review', draft_id=draft.id) }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="action" value="reject">
+          <button class="btn btn-outline-danger btn-sm">Từ chối</button>
+        </form>
+      </div>
+      {% else %}
+      <div class="mt-3" style="white-space:pre-wrap">{{ draft.body }}</div>
+      {% endif %}
+      {% if draft.scheduled_at %}<div class="small text-secondary mt-2">Dự kiến: {{ draft.scheduled_at.strftime('%d/%m/%Y %H:%M') }}</div>{% endif %}
+    </article>
+    {% endfor %}
+  {% else %}
+    <div class="text-center text-secondary py-5">Chưa có bản nháp. Hãy tạo nội dung đầu tiên ở phía trên.</div>
+  {% endif %}
+</section>
+{% endblock %}

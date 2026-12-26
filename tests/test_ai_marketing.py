@@ -1,0 +1,154 @@
+import uuid
+
+import app as app_module
+from app import (
+    FacebookInboxPage,
+    MarketingContentDraft,
+    app,
+    db,
+    default_organization_id,
+)
+from auth_helpers import csrf_token, login_admin
+
+
+def test_ai_marketing_page_is_admin_only():
+    client = login_admin(app.test_client())
+    response = client.get('/marketing')
+    assert response.status_code == 200
+    assert 'Trung tâm AI Marketing' in response.get_data(as_text=True)
+
+
+def test_ai_marketing_generation_creates_review_only_draft(monkeypatch):
+    page_id = f'MARKETING_PAGE_{uuid.uuid4().hex}'
+    with app.app_context():
+        organization_id = default_organization_id()
+        page = FacebookInboxPage(
+            organization_id=organization_id,
+            page_id=page_id,
+            page_name='IHATA Test Page',
+        )
+        db.session.add(page)
+        db.session.commit()
+
+    monkeypatch.setattr(
+        app_module,
+        'generate_marketing_copy_with_local_ai',
+        lambda topic, page_names: (
+            'Sơn đá IHATA cho mặt tiền',
+            'Bản nháp giới thiệu sản phẩm. #IHATA',
+        ),
+    )
+    try:
+        client = login_admin(app.test_client())
+        token = csrf_token(client, '/marketing')
+        response = client.post(
+            '/marketing/drafts/generate',
+            data={
+                '_csrf_token': token,
+                'topic': 'Giới thiệu sơn đá tự nhiên',
+                'page_ids': [page_id],
+                'scheduled_at': '2027-01-02T09:00',
+            },
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        assert 'Bản nháp giới thiệu sản phẩm' in response.get_data(as_text=True)
+
+        with app.app_context():
+            draft = MarketingContentDraft.query.filter_by(
+                organization_id=organization_id,
+                topic='Giới thiệu sơn đá tự nhiên',
+            ).first()
+            assert draft is not None
+            assert draft.status == 'pending_review'
+            assert draft.media_mode == 'hybrid'
+            assert draft.target_page_ids == f'["{page_id}"]'
+            assert draft.scheduled_at is not None
+            draft_id = draft.id
+
+        response = client.post(
+            f'/marketing/drafts/{draft_id}/review',
+            data={
+                '_csrf_token': token,
+                'action': 'save',
+                'title': 'Tiêu đề đã biên tập',
+                'body': 'Nội dung đã được nhân viên duyệt sửa.',
+            },
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        with app.app_context():
+            draft = db.session.get(MarketingContentDraft, draft_id)
+            assert draft.status == 'pending_review'
+            assert draft.title == 'Tiêu đề đã biên tập'
+            assert draft.body == 'Nội dung đã được nhân viên duyệt sửa.'
+
+        response = client.post(
+            f'/marketing/drafts/{draft_id}/review',
+            data={'_csrf_token': token, 'action': 'approve'},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        assert 'Đã duyệt · Chưa đăng' in response.get_data(as_text=True)
+        with app.app_context():
+            draft = db.session.get(MarketingContentDraft, draft_id)
+            assert draft.status == 'approved'
+            assert draft.reviewed_at is not None
+    finally:
+        with app.app_context():
+            MarketingContentDraft.query.filter_by(
+                topic='Giới thiệu sơn đá tự nhiên',
+            ).delete(synchronize_session=False)
+            FacebookInboxPage.query.filter_by(page_id=page_id).delete(
+                synchronize_session=False,
+            )
+            db.session.commit()
+
+
+def test_ai_marketing_draft_cannot_be_reviewed_across_organizations():
+    with app.app_context():
+        organization_id = default_organization_id()
+        other = app_module.Organization(name='Other marketing org', slug=f'mkt-{uuid.uuid4().hex[:12]}')
+        db.session.add(other)
+        db.session.flush()
+        other_id = other.id
+        draft = MarketingContentDraft(
+            organization_id=other.id,
+            title='Private draft',
+            topic='Private topic',
+            body='Private body',
+            target_page_ids='[]',
+            status='pending_review',
+        )
+        db.session.add(draft)
+        db.session.commit()
+        draft_id = draft.id
+
+    try:
+        client = login_admin(app.test_client())
+        token = csrf_token(client, '/marketing')
+        response = client.post(
+            f'/marketing/drafts/{draft_id}/review',
+            data={'_csrf_token': token, 'action': 'approve'},
+        )
+        assert response.status_code == 404
+        with app.app_context():
+            draft = db.session.get(MarketingContentDraft, draft_id)
+            assert draft.status == 'pending_review'
+    finally:
+        with app.app_context():
+            db.session.query(MarketingContentDraft).filter_by(id=draft_id).delete()
+            db.session.query(app_module.Organization).filter_by(id=other_id).delete()
+            db.session.commit()
+
+
+
+def test_marketing_ai_endpoint_rejects_non_local_service(monkeypatch):
+    monkeypatch.setenv('CRM_MARKETING_AI_URL', 'https://example.com/api/generate')
+    try:
+        app_module.generate_marketing_copy_with_local_ai(
+            'Giới thiệu sơn đá', ['IHATA'],
+        )
+        assert False, 'Remote AI endpoint must not be used.'
+    except RuntimeError as error:
+        assert 'cục bộ' in str(error)

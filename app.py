@@ -138,6 +138,7 @@ ADMIN_ENDPOINTS = {
     'save_commission_sheet', 'sync_commission_sheet', 'map_commission_employee',
     'override_order_commission', 'save_facebook_webhook_settings',
     'facebook_inbox_sync', 'scan_customer_regions',
+    'ai_marketing', 'ai_marketing_generate', 'ai_marketing_review',
 }
 
 # Background sync state — single-worker safe
@@ -297,6 +298,28 @@ class SyncJob(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     started_at = db.Column(db.DateTime, nullable=True)
     finished_at = db.Column(db.DateTime, nullable=True)
+
+
+class MarketingContentDraft(db.Model):
+    """Organization-scoped content awaiting a human review before publication."""
+    __tablename__ = 'marketing_content_draft'
+    id = db.Column(db.Integer, primary_key=True)
+    organization_id = db.Column(
+        db.Integer, db.ForeignKey('organization.id'), nullable=False, index=True,
+    )
+    title = db.Column(db.String(240), nullable=False)
+    topic = db.Column(db.String(500), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    target_page_ids = db.Column(db.Text, nullable=False, default='[]')
+    media_mode = db.Column(db.String(20), nullable=False, default='hybrid')
+    media_manifest = db.Column(db.Text, nullable=False, default='[]')
+    status = db.Column(db.String(24), nullable=False, default='pending_review', index=True)
+    scheduled_at = db.Column(db.DateTime, nullable=True, index=True)
+    created_by = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
+    reviewed_by = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
+    reviewed_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
 class CustomerRegionScanCursor(db.Model):
@@ -7678,6 +7701,172 @@ def facebook_messenger_monitor_status():
         } if inbox_job else None),
         'checked_at': datetime.utcnow().isoformat(),
     }
+
+
+def generate_marketing_copy_with_local_ai(topic, page_names):
+    """Generate a Vietnamese draft with a local Ollama-compatible endpoint only."""
+    endpoint = os.environ.get(
+        'CRM_MARKETING_AI_URL',
+        'http://127.0.0.1:11434/api/generate',
+    ).strip()
+    parts = urlsplit(endpoint)
+    if (
+        parts.scheme != 'http'
+        or parts.hostname not in {'127.0.0.1', 'localhost', '::1'}
+        or parts.port != 11434
+        or parts.path != '/api/generate'
+    ):
+        raise RuntimeError(
+            'CRM_MARKETING_AI_URL phải trỏ đến Ollama cục bộ tại cổng 11434.'
+        )
+    model = os.environ.get('CRM_MARKETING_AI_MODEL', 'qwen2.5:3b').strip()
+    if not model or len(model) > 120:
+        raise RuntimeError('CRM_MARKETING_AI_MODEL không hợp lệ.')
+    prompt = (
+        'Bạn là biên tập viên marketing ngành sơn trang trí tại Việt Nam. '
+        'Viết một bản nháp Facebook bằng tiếng Việt cho thương hiệu IHATA/Rosarock. '
+        'Chủ đề: ' + topic + '. Fanpage mục tiêu: ' + ', '.join(page_names) + '. '
+        'Tạo tiêu đề ngắn và nội dung có mở bài, thông tin hữu ích, lời kêu gọi hành động, '
+        'hashtag phù hợp. Không tự bịa giá, khuyến mãi, bảo hành, chứng nhận, thông số '
+        'kỹ thuật hoặc cam kết chất lượng; nếu thiếu dữ liệu thì không đề cập. '
+        'Không khẳng định đã thi công một công trình cụ thể nếu không có dữ liệu. '
+        'Chỉ trả về JSON hợp lệ với hai khóa title và body, không thêm markdown.'
+    )
+    payload = json.dumps({
+        'model': model, 'prompt': prompt, 'stream': False,
+        'format': 'json', 'options': {'temperature': 0.5},
+    }).encode('utf-8')
+    req = Request(
+        endpoint, data=payload,
+        headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
+        method='POST',
+    )
+    try:
+        with urlopen(req, timeout=60) as response:
+            result = json.loads(response.read().decode('utf-8'))
+        generated = json.loads(result.get('response') or '{}')
+    except (HTTPError, URLError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        logger.warning('Local marketing AI generation failed: %s', type(error).__name__)
+        raise RuntimeError(
+            'Không kết nối được AI cục bộ. Kiểm tra Ollama và model đã cài trên máy chủ.'
+        ) from error
+    title = str(generated.get('title') or '').strip()[:240]
+    body = str(generated.get('body') or '').strip()[:12000]
+    if not title or not body:
+        raise RuntimeError('AI trả về nội dung chưa đầy đủ. Vui lòng thử lại.')
+    return title, body
+
+
+@app.route('/marketing')
+@admin_required
+def ai_marketing():
+    organization_id = active_organization_id()
+    drafts = MarketingContentDraft.query.filter_by(
+        organization_id=organization_id,
+    ).order_by(MarketingContentDraft.created_at.desc()).limit(50).all()
+    pages = FacebookInboxPage.query.filter_by(
+        organization_id=organization_id,
+    ).order_by(FacebookInboxPage.page_name).all()
+    return render_template('ai_marketing.html', drafts=drafts, pages=pages)
+
+
+@app.route('/marketing/drafts/generate', methods=['POST'])
+@admin_required
+def ai_marketing_generate():
+    organization_id = active_organization_id()
+    topic = (request.form.get('topic') or '').strip()
+    if not topic or len(topic) > 500:
+        flash('Nhập chủ đề marketing (tối đa 500 ký tự).', 'warning')
+        return redirect(url_for('ai_marketing'))
+    requested_page_ids = list(dict.fromkeys(
+        value.strip() for value in request.form.getlist('page_ids') if value.strip()
+    ))
+    pages = FacebookInboxPage.query.filter(
+        FacebookInboxPage.organization_id == organization_id,
+        FacebookInboxPage.page_id.in_(requested_page_ids),
+    ).order_by(FacebookInboxPage.page_name).all() if requested_page_ids else []
+    if not pages:
+        flash('Chọn ít nhất một Fanpage đã kết nối trước khi tạo nội dung.', 'warning')
+        return redirect(url_for('ai_marketing'))
+    try:
+        title, body = generate_marketing_copy_with_local_ai(
+            topic, [page.page_name for page in pages],
+        )
+    except RuntimeError as error:
+        flash(str(error), 'danger')
+        return redirect(url_for('ai_marketing'))
+    scheduled_value = (request.form.get('scheduled_at') or '').strip()
+    scheduled_at = None
+    if scheduled_value:
+        try:
+            scheduled_at = datetime.strptime(scheduled_value, '%Y-%m-%dT%H:%M')
+        except ValueError:
+            flash('Thời gian dự kiến không hợp lệ.', 'warning')
+            return redirect(url_for('ai_marketing'))
+    draft = MarketingContentDraft(
+        organization_id=organization_id, title=title, topic=topic, body=body,
+        target_page_ids=json.dumps([page.page_id for page in pages]),
+        media_mode='hybrid', status='pending_review', scheduled_at=scheduled_at,
+        created_by=current_user().id,
+    )
+    db.session.add(draft)
+    record_audit(
+        'marketing.draft_generated', 'MarketingContentDraft',
+        details={'topic': topic, 'target_page_count': len(pages)},
+        organization_id=organization_id,
+    )
+    db.session.commit()
+    flash('Đã tạo bản nháp bằng AI. Bài chưa được đăng; cần duyệt trước.', 'success')
+    return redirect(url_for('ai_marketing'))
+
+
+@app.route('/marketing/drafts/<int:draft_id>/review', methods=['POST'])
+@admin_required
+def ai_marketing_review(draft_id):
+    organization_id = active_organization_id()
+    draft = MarketingContentDraft.query.filter_by(
+        id=draft_id, organization_id=organization_id,
+    ).first_or_404()
+    action = (request.form.get('action') or '').strip()
+    if draft.status != 'pending_review':
+        flash('Chỉ bản nháp đang chờ duyệt mới được thay đổi trạng thái.', 'warning')
+        return redirect(url_for('ai_marketing'))
+    if action == 'save':
+        title = (request.form.get('title') or '').strip()
+        body = (request.form.get('body') or '').strip()
+        if not title or len(title) > 240 or not body or len(body) > 12000:
+            flash('Tiêu đề hoặc nội dung không hợp lệ (tối đa 240/12.000 ký tự).', 'warning')
+            return redirect(url_for('ai_marketing'))
+        draft.title = title
+        draft.body = body
+        draft.updated_at = datetime.utcnow()
+        record_audit(
+            'marketing.draft_edited', 'MarketingContentDraft', draft.id,
+            organization_id=organization_id,
+        )
+        db.session.commit()
+        flash('Đã lưu chỉnh sửa. Bản nháp vẫn chờ duyệt.', 'success')
+        return redirect(url_for('ai_marketing'))
+    elif action == 'approve':
+        draft.status = 'approved'
+        message = 'Đã duyệt bản nháp. Bài vẫn chưa được đăng lên Facebook.'
+        audit_action = 'marketing.draft_approved'
+    elif action == 'reject':
+        draft.status = 'rejected'
+        message = 'Đã từ chối bản nháp.'
+        audit_action = 'marketing.draft_rejected'
+    else:
+        abort(400)
+    draft.reviewed_by = current_user().id
+    draft.reviewed_at = datetime.utcnow()
+    draft.updated_at = datetime.utcnow()
+    record_audit(
+        audit_action, 'MarketingContentDraft', draft.id,
+        organization_id=organization_id,
+    )
+    db.session.commit()
+    flash(message, 'success')
+    return redirect(url_for('ai_marketing'))
 
 
 @app.route('/messages/settings')
