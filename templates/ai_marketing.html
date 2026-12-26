@@ -199,7 +199,12 @@
       if (!response.ok) throw new Error("HTTP " + response.status);
       const data = await response.json();
       items = Array.isArray(data.items) ? data.items : [];
-      status.textContent = data.configured ? "Đã kết nối thư mục media." : "Chưa cấu hình thư mục media trên máy chủ.";
+      if (!data.configured) {
+        status.textContent = "Chưa tìm thấy thư mục media khả dụng trên máy chủ. Kiểm tra E:\\HAY DÙNG hoặc CRM_MARKETING_MEDIA_ROOTS.";
+      } else {
+        const cap = data.limit_reached ? " (đã chạm giới hạn 500 tệp)" : "";
+        status.textContent = `Đã kết nối ${data.root_count} thư mục · lập chỉ mục ${data.indexed_count} tệp${cap}.`;
+      }
       render();
     } catch (error) {
       status.textContent = "Không tải được thư viện media. Vui lòng kiểm tra cấu hình hoặc đăng nhập lại.";
