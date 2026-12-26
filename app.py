@@ -7934,7 +7934,8 @@ def ai_marketing_generate():
     draft = MarketingContentDraft(
         organization_id=organization_id, title=title, topic=topic, body=body,
         target_page_ids=json.dumps([page.page_id for page in pages]),
-        media_mode='hybrid', media_manifest=json.dumps(selected_media, ensure_ascii=False),\n        status='pending_review', scheduled_at=scheduled_at,
+        media_mode='hybrid', media_manifest=json.dumps(selected_media, ensure_ascii=False),
+        status='pending_review', scheduled_at=scheduled_at,
         created_by=current_user().id,
     )
     db.session.add(draft)
