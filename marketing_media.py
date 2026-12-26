@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 ALLOWED_EXTENSIONS = {
@@ -9,6 +10,10 @@ ALLOWED_EXTENSIONS = {
     ".mp4", ".mov", ".webm", ".m4v",
 }
 MAX_FILES = 500
+SAMPLE_CODE_RE = re.compile(
+    r"\b(?:IB\s*\d{2}\s*[-_ ]?\s*\d{3}|R\s*\d{2}\s*[-_ ]?\s*\d{3})\b",
+    re.IGNORECASE,
+)
 
 
 def configured_media_roots(value: str | None = None) -> list[Path]:
@@ -29,6 +34,51 @@ def configured_media_roots(value: str | None = None) -> list[Path]:
     return roots
 
 
+def _normalized(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
+
+
+def classify_media(relative_path: str, media_type: str) -> dict:
+    """Infer labels from nested folder/file names without opening media files."""
+    parts = [part for part in Path(relative_path).parts if part not in (".", "..")]
+    searchable = " ".join(parts)
+    normalized = _normalized(searchable)
+
+    brand = None
+    if re.search(r"\bihata\b", normalized):
+        brand = "IHATA"
+    elif re.search(r"\brosarock\b", normalized):
+        brand = "ROSAROCK"
+
+    sample_code = None
+    match = SAMPLE_CODE_RE.search(searchable)
+    if match:
+        sample_code = re.sub(r"\s+", " ", match.group(0).upper())
+        sample_code = re.sub(r"[-_]+", " ", sample_code)
+        sample_code = re.sub(r"\s+", " ", sample_code).strip()
+
+    category = "image" if media_type == "image" else "video"
+    if any(word in normalized for word in ("thi cong", "construction")):
+        category = "construction"
+    elif any(word in normalized for word in ("cong trinh", "du an", "project")):
+        category = "project"
+    elif any(word in normalized for word in ("catalogue", "catalog", "brochure")):
+        category = "catalogue"
+    elif any(word in normalized for word in ("mau son", "sample", "swatch", "ma mau")):
+        category = "product_sample"
+    elif any(word in normalized for word in ("quang cao", "advert", "marketing", "promo")):
+        category = "advertising"
+    elif media_type == "video":
+        category = "video"
+
+    return {
+        "brand": brand,
+        "sample_code": sample_code,
+        "category": category,
+        "folder_path": Path(*parts[:-1]).as_posix() if len(parts) > 1 else "",
+    }
+
+
 def scan_media_roots(roots: list[Path], limit: int = MAX_FILES) -> list[dict]:
     """Return safe metadata only. Never modify, copy, or expose absolute paths."""
     results: list[dict] = []
@@ -40,7 +90,6 @@ def scan_media_roots(roots: list[Path], limit: int = MAX_FILES) -> list[dict]:
                 continue
             for current, dirs, files in os.walk(safe_root, followlinks=False):
                 current_path = Path(current)
-                # Do not traverse symlinked directories.
                 dirs[:] = sorted(
                     name for name in dirs
                     if not (current_path / name).is_symlink()
@@ -62,13 +111,15 @@ def scan_media_roots(roots: list[Path], limit: int = MAX_FILES) -> list[dict]:
                     except (OSError, RuntimeError, ValueError):
                         continue
                     relative = resolved.relative_to(safe_root).as_posix()
+                    media_type = "image" if resolved.suffix.lower() in {
+                        ".jpg", ".jpeg", ".png", ".webp", ".gif"
+                    } else "video"
                     results.append({
                         "name": resolved.name,
                         "relative_path": relative,
                         "extension": resolved.suffix.lower(),
-                        "media_type": "image" if resolved.suffix.lower() in {
-                            ".jpg", ".jpeg", ".png", ".webp", ".gif"
-                        } else "video",
+                        "media_type": media_type,
+                        **classify_media(relative, media_type),
                         "size_bytes": stat.st_size,
                         "modified_at": int(stat.st_mtime),
                     })
