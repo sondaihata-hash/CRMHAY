@@ -7882,6 +7882,71 @@ def ai_marketing_creative_import():
     return redirect(url_for('ai_marketing'))
 
 
+@app.route('/marketing/creative/auto', methods=['POST'])
+@admin_required
+def ai_marketing_creative_auto():
+    """Create an image prompt with local Ollama and submit a standard ComfyUI workflow."""
+    payload = request.get_json(silent=True) or {}
+    topic = str(payload.get('topic') or '').strip()
+    brand = str(payload.get('brand') or 'IHATA').strip().upper()
+    try:
+        width, steps = int(payload.get('size') or 512), int(payload.get('steps') or 20)
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'message': 'Thông số ảnh không hợp lệ.'}), 400
+    if not topic or len(topic) > 1000:
+        return jsonify({'ok': False, 'message': 'Chủ đề không hợp lệ hoặc vượt 1.000 ký tự.'}), 400
+    if brand not in {'IHATA', 'ROSAROCK'} or width not in {512, 640} or steps not in {15, 20, 25}:
+        return jsonify({'ok': False, 'message': 'Thương hiệu hoặc thông số không hợp lệ.'}), 400
+    try:
+        endpoint = os.environ.get('CRM_MARKETING_AI_URL', 'http://127.0.0.1:11434/api/generate').strip()
+        parts = urlsplit(endpoint)
+        if (parts.scheme != 'http' or parts.hostname not in {'127.0.0.1', 'localhost', '::1'}
+                or parts.port != 11434 or parts.path != '/api/generate'):
+            raise RuntimeError('AI prompt phải chạy qua Ollama cục bộ tại cổng 11434.')
+        model = os.environ.get('CRM_MARKETING_AI_MODEL', 'qwen2.5:3b').strip()
+        if not model or len(model) > 120:
+            raise RuntimeError('CRM_MARKETING_AI_MODEL không hợp lệ.')
+        brief = (
+            'Write one detailed English text-to-image prompt for premium architectural advertising. '
+            'Brand: ' + brand + '. Brief: ' + topic + '. Use believable Vietnamese architecture, '
+            'realistic daylight and professional architectural photography. Do not invent readable '
+            'logos, labels, certifications, warranties, prices or technical claims. No text, watermark, '
+            'collage or UI. Return only the image prompt.'
+        )
+        payload_bytes = json.dumps({
+            'model': model, 'prompt': brief, 'stream': False,
+            'options': {'temperature': 0.35},
+        }).encode('utf-8')
+        req = Request(endpoint, data=payload_bytes,
+                      headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
+                      method='POST')
+        with urlopen(req, timeout=90) as response:
+            result = json.loads(response.read(1024 * 1024).decode('utf-8'))
+        image_prompt = str(result.get('response') or '').strip()[:4000]
+        if not image_prompt:
+            raise RuntimeError('Ollama không trả về prompt hình ảnh.')
+        checkpoint = os.environ.get('CRM_CREATIVE_CHECKPOINT', 'v1-5-pruned-emaonly-fp16.safetensors').strip()
+        if not checkpoint or len(checkpoint) > 180:
+            raise RuntimeError('Tên checkpoint ComfyUI không hợp lệ.')
+        workflow = {
+            '1': {'class_type': 'CheckpointLoaderSimple', 'inputs': {'ckpt_name': checkpoint}},
+            '2': {'class_type': 'CLIPTextEncode', 'inputs': {'text': '{{PROMPT}}', 'clip': ['1', 1]}},
+            '3': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'blurry, low quality, distorted architecture, deformed structure, watermark, text, artifacts', 'clip': ['1', 1]}},
+            '4': {'class_type': 'EmptyLatentImage', 'inputs': {'width': width, 'height': width, 'batch_size': 1}},
+            '5': {'class_type': 'KSampler', 'inputs': {'seed': '{{SEED}}', 'steps': steps, 'cfg': 7, 'sampler_name': 'euler', 'scheduler': 'normal', 'denoise': 1, 'model': ['1', 0], 'positive': ['2', 0], 'negative': ['3', 0], 'latent_image': ['4', 0]}},
+            '6': {'class_type': 'VAEDecode', 'inputs': {'samples': ['5', 0], 'vae': ['1', 2]}},
+            '7': {'class_type': 'SaveImage', 'inputs': {'filename_prefix': 'CRMHAY_AI', 'images': ['6', 0]}},
+        }
+        job = submit_creative_workflow(workflow, image_prompt, 'image')
+    except (HTTPError, URLError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError, RuntimeError, ValueError) as error:
+        return jsonify({'ok': False, 'message': str(error) or 'Không thể chạy quy trình AI.'}), 503
+    record_audit('marketing.creative_auto_started', 'ComfyUIJob', None,
+                 {'prompt_id': job['prompt_id'], 'brand': brand, 'topic': topic[:500]},
+                 organization_id=active_organization_id())
+    db.session.commit()
+    return jsonify({'ok': True, 'prompt_id': job['prompt_id'], 'generated_prompt': image_prompt})
+
+
 @app.route('/marketing/creative/generate', methods=['POST'])
 @admin_required
 def ai_marketing_creative_generate():
