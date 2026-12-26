@@ -286,3 +286,82 @@ def test_marketing_draft_persists_only_indexed_media_and_rejects_unknown_paths(t
             )
             FacebookInboxPage.query.filter_by(page_id=page_id).delete(synchronize_session=False)
             db.session.commit()
+
+
+
+def test_daily_marketing_draft_claim_is_idempotent_and_requires_pages():
+    from app import MarketingDailyDraftRun
+
+    with app.app_context():
+        organization_id = default_organization_id()
+        local_date = app_module.date(2027, 1, 3)
+        first = app_module._create_daily_marketing_draft_for_org(
+            organization_id, local_date,
+        )
+        second = app_module._create_daily_marketing_draft_for_org(
+            organization_id, local_date,
+        )
+        assert first is False
+        assert second is False
+        run = MarketingDailyDraftRun.query.filter_by(
+            organization_id=organization_id, local_date=local_date,
+        ).one()
+        assert run.status == 'skipped'
+        assert run.draft_id is None
+        assert MarketingContentDraft.query.filter_by(
+            organization_id=organization_id,
+        ).count() == 0
+        db.session.delete(run)
+        db.session.commit()
+
+
+
+def test_daily_marketing_draft_creates_one_pending_review_draft(monkeypatch):
+    from app import MarketingDailyDraftRun
+
+    page_id = f'DAILY_MARKETING_{uuid.uuid4().hex}'
+    with app.app_context():
+        organization_id = default_organization_id()
+        db.session.add(FacebookInboxPage(
+            organization_id=organization_id,
+            page_id=page_id,
+            page_name='IHATA Daily Test Page',
+        ))
+        db.session.commit()
+        local_date = app_module.date(2027, 1, 4)
+
+    monkeypatch.setattr(
+        app_module,
+        'generate_marketing_copy_with_local_ai',
+        lambda topic, page_names: ('Bài tự động IHATA', 'Nội dung chờ duyệt.'),
+    )
+    try:
+        with app.app_context():
+            assert app_module._create_daily_marketing_draft_for_org(
+                organization_id, local_date,
+            ) is True
+            assert app_module._create_daily_marketing_draft_for_org(
+                organization_id, local_date,
+            ) is False
+            run = MarketingDailyDraftRun.query.filter_by(
+                organization_id=organization_id, local_date=local_date,
+            ).one()
+            assert run.status == 'created'
+            draft = db.session.get(MarketingContentDraft, run.draft_id)
+            assert draft.status == 'pending_review'
+            assert draft.target_page_ids == f'["{page_id}"]'
+            assert MarketingContentDraft.query.filter_by(
+                organization_id=organization_id, title='Bài tự động IHATA',
+            ).count() == 1
+    finally:
+        with app.app_context():
+            MarketingDailyDraftRun.query.filter_by(
+                organization_id=organization_id, local_date=local_date,
+            ).delete(synchronize_session=False)
+            MarketingContentDraft.query.filter_by(
+                organization_id=organization_id, title='Bài tự động IHATA',
+            ).delete(synchronize_session=False)
+            FacebookInboxPage.query.filter_by(page_id=page_id).delete(
+                synchronize_session=False,
+            )
+            db.session.commit()

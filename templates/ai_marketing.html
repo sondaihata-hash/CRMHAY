@@ -217,6 +217,33 @@
 })();
 </script>
 
+<section class="panel p-3 p-md-4 mb-3">
+  <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+    <div>
+      <p class="kpi-label mb-2">Tự động hóa</p>
+      <h2 class="section-title">Lịch tạo bản nháp mỗi ngày</h2>
+      <p class="small text-secondary mb-2">Mặc định 09:00 giờ Việt Nam. Hệ thống chỉ tạo bản nháp chờ duyệt, tuyệt đối không tự đăng Facebook.</p>
+      {% if not scheduler_available %}<div class="alert alert-warning py-2 small">Tính năng lịch chưa được bật trên máy chủ. Lưu cài đặt ở đây chưa kích hoạt chạy tự động.</div>{% endif %}
+    </div>
+  </div>
+  <form method="post" action="{{ url_for('ai_marketing_daily_settings') }}" class="row g-2 align-items-end">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <div class="col-auto">
+      <label class="form-label small fw-semibold" for="marketing-daily-time">Giờ tạo (Việt Nam)</label>
+      <input class="form-control" id="marketing-daily-time" type="time" name="daily_time" value="{{ daily_settings.daily_time if daily_settings else '09:00' }}" required>
+    </div>
+    <div class="col-auto">
+      <label class="form-label small fw-semibold d-block">Trạng thái</label>
+      <select class="form-select" name="enabled">
+        <option value="0" {% if not daily_settings or not daily_settings.enabled %}selected{% endif %}>Tắt lịch</option>
+        <option value="1" {% if daily_settings and daily_settings.enabled %}selected{% endif %}>Bật lịch tạo bản nháp</option>
+      </select>
+    </div>
+    <div class="col-auto"><button class="btn btn-primary">Lưu lịch</button></div>
+  </form>
+  <div class="small text-secondary mt-2">Bản nháp tự động hiện ở mục Kiểm duyệt. Không tự chọn ảnh/video để tránh ghép nhầm thương hiệu hoặc mã mẫu.</div>
+</section>
+
 <section class="panel p-3 p-md-4">
   <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
     <div>
