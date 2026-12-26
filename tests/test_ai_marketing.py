@@ -394,7 +394,7 @@ def test_daily_marketing_draft_automatically_queues_creative_agent_job(monkeypat
         app_module,
         'generate_marketing_copy_with_local_ai',
         lambda topic, page_names: (
-            'Bài marketing tự động',
+            'Bài marketing tự động ' + page_id[-8:],
             'Nội dung bản nháp chờ duyệt.',
         ),
     )
@@ -408,7 +408,7 @@ def test_daily_marketing_draft_automatically_queues_creative_agent_job(monkeypat
         with app.app_context():
             draft = MarketingContentDraft.query.filter_by(
                 organization_id=organization_id,
-                title='Bài marketing tự động',
+                title='Bài marketing tự động ' + page_id[-8:],
             ).first()
             assert draft is not None
             job = app_module.CreativeAgentJob.query.filter_by(
@@ -424,7 +424,7 @@ def test_daily_marketing_draft_automatically_queues_creative_agent_job(monkeypat
         with app.app_context():
             draft = MarketingContentDraft.query.filter_by(
                 organization_id=organization_id,
-                title='Bài marketing tự động',
+                title='Bài marketing tự động ' + page_id[-8:],
             ).first()
             if draft is not None:
                 app_module.CreativeAgentJob.query.filter_by(
@@ -466,7 +466,7 @@ def test_daily_marketing_auto_approval_is_opt_in(monkeypatch):
 
     monkeypatch.setattr(
         app_module, 'generate_marketing_copy_with_local_ai',
-        lambda topic, page_names: ('Bài tự duyệt', 'Nội dung đã tạo tự động.'),
+        lambda topic, page_names: ('Bài tự duyệt ' + page_id[-8:], 'Nội dung đã tạo tự động.'),
     )
     run_date = date(2027, 1, 5)
     try:
@@ -474,7 +474,7 @@ def test_daily_marketing_auto_approval_is_opt_in(monkeypatch):
             assert app_module._create_daily_marketing_draft_for_org(organization_id, run_date)
         with app.app_context():
             draft = MarketingContentDraft.query.filter_by(
-                organization_id=organization_id, title='Bài tự duyệt',
+                organization_id=organization_id, title='Bài tự duyệt ' + page_id[-8:],
             ).one()
             assert draft.status == 'approved'
             assert draft.reviewed_at is not None
