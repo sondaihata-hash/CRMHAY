@@ -60,7 +60,7 @@ import time
 import threading
 import uuid
 from marketing_media import configured_media_roots, scan_media_roots
-from creative_engine import get_status as get_creative_engine_status, get_history as get_creative_job_history, submit_workflow as submit_creative_workflow, list_outputs as list_creative_outputs, save_output_to_media_root
+from creative_engine import get_status as get_creative_engine_status, get_history as get_creative_job_history, submit_workflow as submit_creative_workflow, list_outputs as list_creative_outputs, save_output_to_media_root\nfrom video_builder import build_slideshow
 
 MAX_VND_AMOUNT = Decimal('9007199254740991')
 
@@ -7812,6 +7812,38 @@ def ai_marketing_creative_history():
     except RuntimeError as error:
         return jsonify({'ok': False, 'message': str(error)}), 503
     return jsonify({'ok': True, 'prompt_id': prompt_id, 'history': history, 'outputs': outputs})
+
+
+@app.route('/marketing/video/build', methods=['POST'])
+@admin_required
+def ai_marketing_video_build():
+    raw_media = request.form.get('selected_media') or '[]'
+    try:
+        selected_media = json.loads(raw_media)
+        result = build_slideshow(
+            selected_media,
+            configured_media_roots(),
+            aspect=(request.form.get('aspect') or 'square').strip(),
+            seconds_per_scene=request.form.get('seconds_per_scene') or '4',
+        )
+    except (TypeError, ValueError, json.JSONDecodeError, RuntimeError, OSError) as error:
+        flash(f'Chưa dựng được video: {error}', 'warning')
+        return redirect(url_for('ai_marketing'))
+    record_audit(
+        'marketing.video_slideshow_built', 'MarketingMedia', None,
+        {'relative_path': result['relative_path'],
+         'scene_count': result['scene_count'],
+         'duration_seconds': result['duration_seconds'],
+         'resolution': result['resolution']},
+        organization_id=active_organization_id(),
+    )
+    db.session.commit()
+    flash(
+        f"Đã dựng video {result['resolution']} · {result['duration_seconds']} giây: "
+        f"{result['relative_path']}. Video chưa được duyệt hoặc xuất bản.",
+        'success',
+    )
+    return redirect(url_for('ai_marketing'))
 
 
 @app.route('/marketing/creative/import', methods=['POST'])
