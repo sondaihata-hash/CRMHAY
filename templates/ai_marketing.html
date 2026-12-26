@@ -6,7 +6,7 @@
     <h1 class="page-title">Trung tâm AI Marketing</h1>
     <p class="text-secondary mt-2 mb-0">Nghiên cứu, tạo nội dung và duyệt bài trước khi xuất bản.</p>
   </div>
-  <span class="badge text-bg-success align-self-start">Chế độ duyệt thủ công</span>
+  <span class="badge text-bg-info align-self-start">{% if daily_settings and daily_settings.auto_approve %}Tự duyệt nội dung{% else %}Duyệt thủ công{% endif %}</span>
 </div>
 
 <div class="row g-3 mb-4">
@@ -325,7 +325,7 @@
     </div>
     <span class="badge text-bg-info">Không mở cổng mạng vào máy tính</span>
   </div>
-  <div class="alert alert-warning mt-3 mb-3 small">Lần đầu cần cấp khóa Agent và cấu hình khóa trong Windows. Khóa chỉ hiển thị một lần; hãy lưu an toàn, không gửi cho người khác.</div>
+  <div class="alert alert-warning mt-3 mb-3 small">Lần đầu cần cấp khóa Agent và cài Agent trên Windows một lần. Sau đó Agent tự khởi động khi đăng nhập và tự kết nối lại. Khóa chỉ hiển thị một lần.</div>
   <div class="d-flex flex-wrap gap-2 mb-3">
     <button class="btn btn-outline-primary btn-sm" type="button" id="creative-agent-enroll">Cấp / đổi khóa Agent</button>
     <span class="small text-secondary align-self-center" id="creative-agent-connection">Chưa xác nhận Agent đang trực tuyến</span>
@@ -336,7 +336,7 @@
       <input class="form-control" id="creative-agent-token" readonly>
       <button class="btn btn-outline-secondary" type="button" id="creative-agent-copy">Sao chép khóa</button>
     </div>
-    <div class="form-text">Đưa khóa này vào biến CRM_AGENT_TOKEN trên máy Windows. Cấp khóa mới sẽ thu hồi khóa cũ.</div>
+    <div class="form-text">Trên Windows, chạy scripts\install_windows_creative_agent.ps1 một lần và nhập khóa tại cửa sổ PowerShell. Khóa sẽ được mã hóa theo tài khoản Windows; tác vụ Agent tự khởi động khi đăng nhập.</div>
   </div>
   <div class="row g-2 align-items-end">
     <div class="col-md-5">
@@ -359,7 +359,7 @@
       <button class="btn btn-primary" type="button" id="creative-agent-queue">Giao việc tạo ảnh</button>
     </div>
   </div>
-  <div class="small text-secondary mt-2" id="creative-agent-message" role="status">Tác vụ hằng ngày được tự tạo theo lịch; có thể giao thủ công khi cần. Ảnh tham chiếu lấy từ tư liệu hình ảnh đã chọn trong bản nháp; nếu không có, Agent tạo từ mô tả. Img2img vẫn có thể làm thay đổi chi tiết sản phẩm — cần kiểm tra trước khi dùng. Không tự đăng bài.</div>
+  <div class="small text-secondary mt-2" id="creative-agent-message" role="status">Cài Agent một lần bằng scripts/install_windows_creative_agent.ps1. Sau đó Agent tự chạy khi đăng nhập Windows; CRM tự giao việc theo lịch. Ảnh tham chiếu lấy từ tư liệu hình ảnh đã chọn trong bản nháp; nếu không có, Agent tạo từ mô tả. Img2img vẫn có thể làm thay đổi chi tiết sản phẩm — cần kiểm tra trước khi dùng. Không tự đăng bài.</div>
   <div class="table-responsive mt-3">
     <table class="table table-sm align-middle mb-0">
       <thead><tr><th>Tác vụ</th><th>Thương hiệu</th><th>Trạng thái</th><th>Kết quả</th></tr></thead>
