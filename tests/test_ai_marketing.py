@@ -421,22 +421,20 @@ def test_daily_marketing_draft_automatically_queues_creative_agent_job(monkeypat
             assert draft.status == 'pending_review'
     finally:
         with app.app_context():
-            job_ids = [
-                row.id for row in app_module.CreativeAgentJob.query.filter_by(
-                    organization_id=organization_id,
-                ).all()
-            ]
-            app_module.CreativeAgentJob.query.filter(
-                app_module.CreativeAgentJob.id.in_(job_ids),
-            ).delete(synchronize_session=False)
-            MarketingContentDraft.query.filter_by(
+            draft = MarketingContentDraft.query.filter_by(
                 organization_id=organization_id,
                 title='Bài marketing tự động',
-            ).delete(synchronize_session=False)
+            ).first()
+            if draft is not None:
+                app_module.CreativeAgentJob.query.filter_by(
+                    organization_id=organization_id, draft_id=draft.id,
+                ).delete(synchronize_session=False)
+                db.session.delete(draft)
             FacebookInboxPage.query.filter_by(page_id=page_id).delete(
                 synchronize_session=False,
             )
+            from datetime import date
             app_module.MarketingDailyDraftRun.query.filter_by(
-                organization_id=organization_id,
+                organization_id=organization_id, local_date=date(2027, 1, 4),
             ).delete(synchronize_session=False)
             db.session.commit()
