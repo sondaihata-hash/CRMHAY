@@ -400,10 +400,11 @@ def test_daily_marketing_draft_automatically_queues_creative_agent_job(monkeypat
     )
     try:
         from datetime import date
-        created = app_module._create_daily_marketing_draft_for_org(
-            organization_id, date(2027, 1, 4),
-        )
-        assert created is True
+        with app.app_context():
+            created = app_module._create_daily_marketing_draft_for_org(
+                organization_id, date(2027, 1, 4),
+            )
+            assert created is True
         with app.app_context():
             draft = MarketingContentDraft.query.filter_by(
                 organization_id=organization_id,
@@ -469,7 +470,8 @@ def test_daily_marketing_auto_approval_is_opt_in(monkeypatch):
     )
     run_date = date(2027, 1, 5)
     try:
-        assert app_module._create_daily_marketing_draft_for_org(organization_id, run_date)
+        with app.app_context():
+            assert app_module._create_daily_marketing_draft_for_org(organization_id, run_date)
         with app.app_context():
             draft = MarketingContentDraft.query.filter_by(
                 organization_id=organization_id, title='Bài tự duyệt',
