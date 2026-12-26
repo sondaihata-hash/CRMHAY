@@ -7867,6 +7867,13 @@ def ai_marketing_creative_import():
         organization_id=active_organization_id(),
     )
     db.session.commit()
+    if request.accept_mimetypes.best == 'application/json':
+        return jsonify({
+            'ok': True,
+            'filename': saved['filename'],
+            'relative_path': saved['relative_path'],
+            'size_bytes': saved['size_bytes'],
+        })
     flash(
         f"Đã lưu {saved['relative_path']} vào thư viện media. "
         'Tệp vẫn cần được kiểm tra trước khi đưa vào bài đăng.',
@@ -7897,6 +7904,13 @@ def ai_marketing_creative_generate():
         organization_id=active_organization_id(),
     )
     db.session.commit()
+    if request.accept_mimetypes.best == 'application/json':
+        return jsonify({
+            'ok': True,
+            'prompt_id': job['prompt_id'],
+            'media_kind': job['media_kind'],
+            'message': job['message'],
+        })
     flash(
         f"Đã gửi tác vụ {job['media_kind']} đến ComfyUI. Mã tác vụ: {job['prompt_id']}. "
         'Tệp tạo ra chưa được duyệt hoặc xuất bản.',
