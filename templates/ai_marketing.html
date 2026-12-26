@@ -81,8 +81,16 @@
         {% else %}<span class="badge text-bg-light">{{ draft.status }}</span>{% endif %}
       </div>
       <div class="small text-secondary mt-2">Page ID mục tiêu: {{ draft.target_page_ids }}</div>
-      <div class="mt-3" style="white-space:pre-wrap">{{ draft.body }}</div>
       {% if draft.status == 'pending_review' %}
+      <form method="post" action="{{ url_for('ai_marketing_review', draft_id=draft.id) }}" class="mt-3">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="save">
+        <label class="form-label small fw-semibold">Tiêu đề có thể chỉnh sửa</label>
+        <input class="form-control mb-2" name="title" maxlength="240" value="{{ draft.title }}" required>
+        <label class="form-label small fw-semibold">Nội dung có thể chỉnh sửa</label>
+        <textarea class="form-control" name="body" rows="7" maxlength="12000" required>{{ draft.body }}</textarea>
+        <button class="btn btn-outline-primary btn-sm mt-2">Lưu chỉnh sửa</button>
+      </form>
       <div class="d-flex gap-2 mt-3">
         <form method="post" action="{{ url_for('ai_marketing_review', draft_id=draft.id) }}">
           <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
@@ -95,6 +103,8 @@
           <button class="btn btn-outline-danger btn-sm">Từ chối</button>
         </form>
       </div>
+      {% else %}
+      <div class="mt-3" style="white-space:pre-wrap">{{ draft.body }}</div>
       {% endif %}
       {% if draft.scheduled_at %}<div class="small text-secondary mt-2">Dự kiến: {{ draft.scheduled_at.strftime('%d/%m/%Y %H:%M') }}</div>{% endif %}
     </article>
