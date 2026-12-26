@@ -10123,8 +10123,24 @@ def _create_daily_marketing_draft_for_org(organization_id, local_date=None):
         )
         db.session.add(draft)
         db.session.flush()
+        # Automatically queue one local image task with each daily draft.
+        # The Windows Agent remains opt-in through its own bearer token and
+        # human approval is still required before publication.
+        auto_brand = 'IHATA' if local_date.toordinal() % 2 == 0 else 'ROSAROCK'
+        creative_job = CreativeAgentJob(
+            organization_id=organization_id,
+            draft_id=draft.id,
+            brand=auto_brand,
+            size=512,
+            steps=20,
+            status='queued',
+        )
+        db.session.add(creative_job)
         run.status = 'created'
-        run.message = 'Đã tạo bản nháp; đang chờ quản trị viên duyệt.'
+        run.message = (
+            'Đã tạo bản nháp chờ duyệt và tự xếp 1 tác vụ tạo ảnh '
+            f'{auto_brand} vào hàng đợi Windows Agent.'
+        )
         run.draft_id = draft.id
         run.finished_at = datetime.utcnow()
         record_audit(
