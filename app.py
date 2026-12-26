@@ -8016,11 +8016,11 @@ def api_creative_agent_complete(job_id):
         raw = base64.b64decode(str(payload.get('image_base64') or ''), validate=True)
     except (ValueError, TypeError):
         return jsonify({'ok': False, 'message': 'Dữ liệu ảnh không hợp lệ.'}), 400
-    if not raw or len(raw) > 7 * 1024 * 1024:
-        return jsonify({'ok': False, 'message': 'Ảnh rỗng hoặc vượt giới hạn 7 MB.'}), 413
-    if raw.startswith(b'\\x89PNG\\r\\n\\x1a\\n'):
+    if not raw or len(raw) > 5 * 1024 * 1024:
+        return jsonify({'ok': False, 'message': 'Ảnh rỗng hoặc vượt giới hạn 5 MB.'}), 413
+    if raw.startswith(bytes([137, 80, 78, 71, 13, 10, 26, 10])):
         extension = 'png'
-    elif raw.startswith(b'\\xff\\xd8\\xff'):
+    elif raw.startswith(bytes([255, 216, 255])):
         extension = 'jpg'
     else:
         return jsonify({'ok': False, 'message': 'Chỉ nhận ảnh PNG hoặc JPEG hợp lệ.'}), 415
