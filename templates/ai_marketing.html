@@ -12,7 +12,7 @@
 <div class="row g-3 mb-4">
   <div class="col-md-4"><div class="kpi-card h-100"><div class="kpi-label">Fanpage đang kết nối</div><div class="kpi-value">{{ [pages|length, 7]|min }}/7</div><small class="text-secondary">Tối đa 7 Page mục tiêu cho mỗi bản nháp.</small></div></div>
   <div class="col-md-4"><div class="kpi-card h-100"><div class="kpi-label">Bản nháp chờ duyệt</div><div class="kpi-value">{{ drafts|selectattr('status', 'equalto', 'pending_review')|list|length }}</div><small class="text-secondary">Không bài nào tự đăng khi chưa duyệt.</small></div></div>
-  <div class="col-md-4"><div class="kpi-card h-100"><div class="kpi-label">Tần suất mục tiêu</div><div class="kpi-value">1 bài/ngày</div><small class="text-secondary">Áp dụng cho kế hoạch nội dung; lịch tự động sẽ triển khai ở giai đoạn tiếp.</small></div></div>
+  <div class="col-md-4"><div class="kpi-card h-100"><div class="kpi-label">Tần suất mục tiêu</div><div class="kpi-value">1 bài/ngày</div><small class="text-secondary">Lịch tự động luân phiên 7 trụ cột nội dung theo thứ trong tuần; mọi bài vẫn chờ duyệt.</small></div></div>
 </div>
 
 <section class="panel p-3 p-md-4 mb-4">
