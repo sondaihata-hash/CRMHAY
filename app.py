@@ -8032,12 +8032,16 @@ def api_creative_agent_complete(job_id):
         return jsonify({'ok': False, 'message': 'Dữ liệu ảnh không hợp lệ.'}), 400
     if not raw or len(raw) > 5 * 1024 * 1024:
         return jsonify({'ok': False, 'message': 'Ảnh rỗng hoặc vượt giới hạn 5 MB.'}), 413
-    if raw.startswith(bytes([137, 80, 78, 71, 13, 10, 26, 10])):
-        extension = 'png'
-    elif raw.startswith(bytes([255, 216, 255])):
-        extension = 'jpg'
-    else:
-        return jsonify({'ok': False, 'message': 'Chỉ nhận ảnh PNG hoặc JPEG hợp lệ.'}), 415
+    try:
+        with Image.open(io.BytesIO(raw)) as image_check:
+            if image_check.format not in {'PNG', 'JPEG'}:
+                raise ValueError('Định dạng ảnh không hỗ trợ.')
+            if image_check.width < 1 or image_check.height < 1 or image_check.width > 4096 or image_check.height > 4096:
+                raise ValueError('Kích thước ảnh vượt giới hạn 4096 × 4096.')
+            image_check.verify()
+            extension = 'png' if image_check.format == 'PNG' else 'jpg'
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        return jsonify({'ok': False, 'message': 'Tệp ảnh không hợp lệ hoặc vượt giới hạn giải mã.'}), 415
     roots = configured_media_roots()
     if not roots:
         return jsonify({'ok': False, 'message': 'Chưa cấu hình thư mục media.'}), 503
