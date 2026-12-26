@@ -392,9 +392,24 @@
       }
       data.jobs.forEach(job => {
         const tr=document.createElement("tr");
-        [job.id.slice(0,8),job.brand,job.status,job.result_path || job.error_message || "—"].forEach(value=>{
+        [job.id.slice(0,8),job.brand,job.status].forEach(value=>{
           const td=document.createElement("td"); td.textContent=value; td.className="text-break"; tr.append(td);
         });
+        const resultCell=document.createElement("td");
+        resultCell.className="text-break";
+        if(job.preview_url){
+          const link=document.createElement("a");
+          link.href=job.preview_url; link.target="_blank"; link.rel="noopener";
+          link.textContent="Mở ảnh kết quả";
+          const thumb=document.createElement("img");
+          thumb.src=job.preview_url; thumb.alt="Ảnh AI đã tạo"; thumb.loading="lazy";
+          thumb.className="img-thumbnail d-block mt-1";
+          thumb.style.maxWidth="180px"; thumb.style.maxHeight="140px"; thumb.style.objectFit="contain";
+          resultCell.append(link,thumb);
+        } else {
+          resultCell.textContent=job.result_path || job.error_message || "—";
+        }
+        tr.append(resultCell);
         jobsBody.append(tr);
       });
     } catch (error) { connection.textContent = "Chưa lấy được trạng thái hàng đợi"; }
