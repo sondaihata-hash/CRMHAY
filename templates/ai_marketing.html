@@ -314,7 +314,7 @@
     <div>
       <p class="kpi-label mb-2">WINDOWS AI AGENT · KẾT NỐI MÁY TÍNH CÁ NHÂN</p>
       <h2 class="section-title">Tạo ảnh qua máy Windows của anh</h2>
-      <p class="text-secondary mt-2 mb-0">CRM xếp hàng tác vụ. Máy Windows tự nhận việc, chạy Ollama + ComfyUI và gửi ảnh trở lại CRM qua HTTPS.</p>
+      <p class="text-secondary mt-2 mb-0">CRM xếp hàng tác vụ. Máy Windows tự nhận việc, chạy Ollama + ComfyUI và gửi ảnh trở lại CRM qua HTTPS. Nếu bản nháp có ảnh mẫu đã chọn, Agent dùng ảnh đầu tiên làm tham chiếu img2img.</p>
     </div>
     <span class="badge text-bg-info">Không mở cổng mạng vào máy tính</span>
   </div>
@@ -352,7 +352,7 @@
       <button class="btn btn-primary" type="button" id="creative-agent-queue">Giao việc tạo ảnh</button>
     </div>
   </div>
-  <div class="small text-secondary mt-2" id="creative-agent-message" role="status">Tác vụ chỉ được tạo khi anh nhấn nút giao việc. Không tự đăng bài.</div>
+  <div class="small text-secondary mt-2" id="creative-agent-message" role="status">Tác vụ chỉ được tạo khi anh nhấn nút giao việc. Ảnh tham chiếu lấy từ tư liệu hình ảnh đã chọn trong bản nháp; nếu không có, Agent tạo từ mô tả. Img2img vẫn có thể làm thay đổi chi tiết sản phẩm — cần kiểm tra trước khi dùng. Không tự đăng bài.</div>
   <div class="table-responsive mt-3">
     <table class="table table-sm align-middle mb-0">
       <thead><tr><th>Tác vụ</th><th>Thương hiệu</th><th>Trạng thái</th><th>Kết quả</th></tr></thead>
