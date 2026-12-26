@@ -242,6 +242,33 @@
     <div class="col-auto"><button class="btn btn-primary">Lưu lịch</button></div>
   </form>
   <div class="small text-secondary mt-2">Bản nháp tự động hiện ở mục Kiểm duyệt. Không tự chọn ảnh/video để tránh ghép nhầm thương hiệu hoặc mã mẫu.</div>
+  <div class="mt-3">
+    <h3 class="h6 mb-2">Lịch sử chạy gần đây</h3>
+    {% if daily_runs %}
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <thead><tr><th>Ngày (VN)</th><th>Trạng thái</th><th>Kết quả</th><th>Hoàn tất</th></tr></thead>
+        <tbody>
+          {% for run in daily_runs %}
+          <tr>
+            <td>{{ run.local_date.strftime('%d/%m/%Y') }}</td>
+            <td>
+              {% if run.status == 'created' %}<span class="badge text-bg-success">Đã tạo</span>
+              {% elif run.status == 'skipped' %}<span class="badge text-bg-secondary">Bỏ qua</span>
+              {% elif run.status == 'error' %}<span class="badge text-bg-danger">Lỗi</span>
+              {% else %}<span class="badge text-bg-warning">{{ run.status }}</span>{% endif %}
+            </td>
+            <td class="text-break">{{ run.message or '—' }}</td>
+            <td>{{ run.finished_at.strftime('%d/%m/%Y %H:%M') if run.finished_at else '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="small text-secondary mb-0">Chưa có lượt chạy nào được ghi nhận.</p>
+    {% endif %}
+  </div>
 </section>
 
 <section class="panel p-3 p-md-4">
