@@ -60,6 +60,7 @@ import time
 import threading
 import uuid
 from marketing_media import configured_media_roots, scan_media_roots
+from creative_engine import get_status as get_creative_engine_status, get_history as get_creative_job_history, submit_workflow as submit_creative_workflow
 
 MAX_VND_AMOUNT = Decimal('9007199254740991')
 
@@ -7790,6 +7791,56 @@ def generate_marketing_copy_with_local_ai(topic, page_names):
     if not title or not body:
         raise RuntimeError('AI trả về nội dung chưa đầy đủ. Vui lòng thử lại.')
     return title, body
+
+
+@app.route('/marketing/creative/status')
+@admin_required
+def ai_marketing_creative_status():
+    """Report local ComfyUI availability without contacting any paid API."""
+    return jsonify(get_creative_engine_status())
+
+
+@app.route('/marketing/creative/history')
+@admin_required
+def ai_marketing_creative_history():
+    prompt_id = (request.args.get('prompt_id') or '').strip()
+    try:
+        history = get_creative_job_history(prompt_id)
+    except ValueError as error:
+        return jsonify({'ok': False, 'message': str(error)}), 400
+    except RuntimeError as error:
+        return jsonify({'ok': False, 'message': str(error)}), 503
+    return jsonify({'ok': True, 'prompt_id': prompt_id, 'history': history})
+
+
+@app.route('/marketing/creative/generate', methods=['POST'])
+@admin_required
+def ai_marketing_creative_generate():
+    """Queue a trusted ComfyUI API workflow; generated assets never publish automatically."""
+    raw_workflow = request.form.get('workflow_json') or ''
+    prompt = (request.form.get('prompt') or '').strip()
+    media_kind = (request.form.get('media_kind') or 'image').strip().lower()
+    if len(raw_workflow.encode('utf-8')) > 2 * 1024 * 1024:
+        flash('Workflow vượt giới hạn 2 MB.', 'warning')
+        return redirect(url_for('ai_marketing'))
+    try:
+        workflow = json.loads(raw_workflow)
+        job = submit_creative_workflow(workflow, prompt, media_kind)
+    except (TypeError, ValueError, json.JSONDecodeError, RuntimeError) as error:
+        flash(f'Chưa gửi được tác vụ AI Creative: {error}', 'warning')
+        return redirect(url_for('ai_marketing'))
+    record_audit(
+        'marketing.creative_job_queued', 'ComfyUIJob', None,
+        {'prompt_id': job['prompt_id'], 'media_kind': job['media_kind']},
+        organization_id=active_organization_id(),
+    )
+    db.session.commit()
+    flash(
+        f"Đã gửi tác vụ {job['media_kind']} đến ComfyUI. Mã tác vụ: {job['prompt_id']}. "
+        'Tệp tạo ra chưa được duyệt hoặc xuất bản.',
+        'success',
+    )
+    return redirect(url_for('ai_marketing'))
 
 
 @app.route('/marketing/media/library')
