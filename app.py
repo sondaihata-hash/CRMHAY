@@ -8067,6 +8067,36 @@ def api_creative_agent_complete(job_id):
     return jsonify({'ok': True, 'status': job.status, 'relative_path': job.result_path})
 
 
+@app.route('/marketing/creative/agent/jobs/<job_id>/preview', methods=['GET'])
+@admin_required
+def marketing_creative_agent_preview(job_id):
+    """Serve only the completed image belonging to this organization."""
+    job = CreativeAgentJob.query.filter_by(
+        id=job_id, organization_id=active_organization_id(), status='completed',
+    ).first_or_404()
+    relative = Path(job.result_path or '')
+    if relative.is_absolute() or not relative.parts or any(part in {'', '.', '..'} for part in relative.parts):
+        abort(404)
+    roots = configured_media_roots()
+    if not roots:
+        abort(404)
+    try:
+        root = Path(roots[0]).resolve(strict=True)
+        candidate = (root / relative).resolve(strict=True)
+        candidate.relative_to(root)
+        if not candidate.is_file() or candidate.is_symlink():
+            abort(404)
+        suffix = candidate.suffix.lower()
+        if suffix not in {'.png', '.jpg', '.jpeg'}:
+            abort(404)
+    except (OSError, RuntimeError, ValueError):
+        abort(404)
+    return send_file(
+        candidate, mimetype='image/png' if suffix == '.png' else 'image/jpeg',
+        as_attachment=False, conditional=True,
+    )
+
+
 @app.route('/api/creative-agent/jobs/<job_id>/fail', methods=['POST'])
 def api_creative_agent_fail(job_id):
     organization_id = _creative_agent_org_from_token()
