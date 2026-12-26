@@ -1073,6 +1073,23 @@ def ensure_customer_columns():
     db.session.commit()
 
 
+def ensure_creative_agent_job_columns(engine=None):
+    """Add optional reference-image fields to existing Agent job tables."""
+    engine = engine or db.engine
+    if 'creative_agent_job' not in inspect(engine).get_table_names():
+        return
+    columns = {column['name'] for column in inspect(engine).get_columns('creative_agent_job')}
+    with engine.begin() as connection:
+        if 'reference_root_index' not in columns:
+            connection.execute(text(
+                'ALTER TABLE creative_agent_job ADD COLUMN reference_root_index INTEGER'
+            ))
+        if 'reference_relative_path' not in columns:
+            connection.execute(text(
+                'ALTER TABLE creative_agent_job ADD COLUMN reference_relative_path VARCHAR(1000)'
+            ))
+
+
 def ensure_sync_job_columns(engine=None):
     engine = engine or db.engine
     columns = {column['name'] for column in inspect(engine).get_columns('sync_job')}
@@ -3847,6 +3864,7 @@ def init_db():
         ensure_user_columns()
         ensure_customer_columns()
         ensure_sync_job_columns()
+        ensure_creative_agent_job_columns()
         ensure_order_columns()
         ensure_order_payment_columns()
         ensure_reminder_columns()
