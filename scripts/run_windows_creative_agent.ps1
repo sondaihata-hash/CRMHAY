@@ -2,7 +2,8 @@ param(
     [string]$CrmUrl = "https://www.crmhay.cloud",
     [string]$OllamaModel = "qwen2.5:3b",
     [string]$ComfyCheckpoint = "v1-5-pruned-emaonly-fp16.safetensors",
-    [string]$OutputDirectory = "E:\HAY DÙNG\AI_GENERATED"
+    [string]$OutputDirectory = "E:\HAY DÙNG\AI_GENERATED",
+    [string]$TokenFile = ""
 )
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -24,7 +25,15 @@ try {
 } catch {
     throw "ComfyUI chưa chạy tại 127.0.0.1:8188."
 }
-$secureToken = Read-Host "Dán khóa Agent đã cấp trong CRMHAY" -AsSecureString
+if ($TokenFile) {
+    if (-not (Test-Path -LiteralPath $TokenFile -PathType Leaf)) {
+        throw "Không tìm thấy tệp khóa Agent đã mã hóa."
+    }
+    $encrypted = Get-Content -LiteralPath $TokenFile -Raw
+    $secureToken = ConvertTo-SecureString $encrypted
+} else {
+    $secureToken = Read-Host "Dán khóa Agent đã cấp trong CRMHAY" -AsSecureString
+}
 $tokenPtr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
 try {
     $env:CRM_AGENT_TOKEN = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($tokenPtr)
@@ -39,7 +48,13 @@ $env:CRM_AGENT_CHECKPOINT = $ComfyCheckpoint
 $env:CRM_AGENT_OUTPUT_DIR = $OutputDirectory
 Write-Host "Đã kiểm tra Ollama và ComfyUI. Đang chạy CRMHAY Windows AI Agent..." -ForegroundColor Green
 try {
-    python $agentScript
+    while ($true) {
+        python $agentScript
+        $exitCode = $LASTEXITCODE
+        if ($exitCode -eq 0) { break }
+        Write-Warning "Windows AI Agent dừng với mã $exitCode. Tự khởi động lại sau 15 giây..."
+        Start-Sleep -Seconds 15
+    }
 } finally {
     Remove-Item Env:CRM_AGENT_TOKEN -ErrorAction SilentlyContinue
 }
