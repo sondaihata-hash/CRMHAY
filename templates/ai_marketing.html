@@ -10,7 +10,7 @@
 </div>
 
 <div class="row g-3 mb-4">
-  <div class="col-md-4"><div class="kpi-card h-100"><div class="kpi-label">Fanpage đang kết nối</div><div class="kpi-value">{{ pages|length }}/7</div><small class="text-secondary">Chỉ chọn Page thuộc tổ chức hiện tại.</small></div></div>
+  <div class="col-md-4"><div class="kpi-card h-100"><div class="kpi-label">Fanpage đang kết nối</div><div class="kpi-value">{{ [pages|length, 7]|min }}/7</div><small class="text-secondary">Tối đa 7 Page mục tiêu cho mỗi bản nháp.</small></div></div>
   <div class="col-md-4"><div class="kpi-card h-100"><div class="kpi-label">Bản nháp chờ duyệt</div><div class="kpi-value">{{ drafts|selectattr('status', 'equalto', 'pending_review')|list|length }}</div><small class="text-secondary">Không bài nào tự đăng khi chưa duyệt.</small></div></div>
   <div class="col-md-4"><div class="kpi-card h-100"><div class="kpi-label">Tần suất mục tiêu</div><div class="kpi-value">1 bài/ngày</div><small class="text-secondary">Áp dụng cho kế hoạch nội dung; lịch tự động sẽ triển khai ở giai đoạn tiếp.</small></div></div>
 </div>
@@ -33,11 +33,11 @@
     <div class="mb-3">
       <label class="form-label fw-semibold">Fanpage nhận nội dung</label>
       {% if pages %}
-      <div class="row g-2">
+      <div class="row g-2" id="marketing-page-options" data-max-pages="7">
         {% for page in pages %}
         <div class="col-md-6 col-lg-4">
           <label class="border rounded p-2 d-flex gap-2 align-items-center h-100">
-            <input class="form-check-input mt-0" type="checkbox" name="page_ids" value="{{ page.page_id }}" checked>
+            <input class="form-check-input mt-0 marketing-page-checkbox" type="checkbox" name="page_ids" value="{{ page.page_id }}" checked>
             <span>{{ page.page_name }}</span>
           </label>
         </div>
@@ -57,7 +57,24 @@
       </div>
     </div>
   </form>
+  <small class="text-secondary" id="marketing-page-count">Đã chọn {{ [pages|length, 7]|min }}/7 Fanpage tối đa.</small>
 </section>
+<script>
+(() => {
+  const container = document.getElementById("marketing-page-options");
+  if (!container) return;
+  const boxes = Array.from(container.querySelectorAll(".marketing-page-checkbox"));
+  const counter = document.getElementById("marketing-page-count");
+  const max = Number(container.dataset.maxPages || 7);
+  const refresh = () => {
+    const selected = boxes.filter(box => box.checked).length;
+    boxes.forEach(box => { box.disabled = !box.checked && selected >= max; });
+    if (counter) counter.textContent = "Đã chọn " + selected + "/" + max + " Fanpage tối đa.";
+  };
+  boxes.forEach(box => box.addEventListener("change", refresh));
+  refresh();
+})();
+</script>
 
 <section class="panel p-3 p-md-4">
   <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
