@@ -45,3 +45,18 @@ Xem [hướng dẫn cài đặt ComfyUI local và nhập media](docs/AI_CREATIVE
 AI Creative Engine chạy ComfyUI trên cùng máy với CRMHAY, hỗ trợ tạo ảnh/video
 theo workflow API, kiểm tra đầu ra và nhập thủ công vào thư viện media. Mọi nội
 dung vẫn phải qua bước duyệt của quản trị viên trước khi xuất bản.
+
+
+## Windows AI Creative Agent (tự khởi động)
+
+Sau khi CRM cấp khóa Agent trong trang Marketing, trên máy Windows đã checkout repo:
+1. Cập nhật mã nguồn mới nhất: `git pull`.
+2. Đảm bảo Ollama đang chạy với model `qwen2.5:3b`, ComfyUI đang chạy tại `127.0.0.1:8188` và checkpoint SD1.5 đã có.
+3. Mở PowerShell tại thư mục repo và chạy:
+   `powershell -ExecutionPolicy Bypass -File .\scripts\install_windows_creative_agent.ps1`
+4. Nhập khóa Agent khi được hỏi. Script lưu khóa bằng Windows DPAPI theo tài khoản hiện tại và tạo Scheduled Task chạy Agent mỗi lần đăng nhập Windows.
+
+Gỡ tự khởi động:
+`Unregister-ScheduledTask -TaskName "CRMHAY Windows AI Creative Agent" -Confirm:$false`
+
+Agent chỉ kết nối CRM qua HTTPS và dịch vụ Ollama/ComfyUI qua loopback; không mở cổng inbound. Không chia sẻ khóa Agent. Nếu đổi khóa trong CRM, chạy lại installer với khóa mới.
