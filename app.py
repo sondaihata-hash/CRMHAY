@@ -7773,6 +7773,44 @@ def ai_marketing_media_library():
     })
 
 
+@app.route('/marketing/media/preview')
+@admin_required
+def ai_marketing_media_preview():
+    """Serve only files present in the current safe media index."""
+    roots = configured_media_roots()
+    try:
+        root_index = int(request.args.get('root', '-1'))
+    except (TypeError, ValueError):
+        abort(404)
+    relative_path = (request.args.get('path') or '').strip()
+    if root_index < 0 or root_index >= len(roots) or not relative_path:
+        abort(404)
+    item = next((
+        entry for entry in scan_media_roots(roots)
+        if entry.get('root_index') == root_index
+        and entry.get('relative_path') == relative_path
+    ), None)
+    if not item:
+        abort(404)
+    root = roots[root_index]
+    candidate = root / Path(relative_path)
+    try:
+        resolved = candidate.resolve(strict=True)
+        resolved.relative_to(root.resolve(strict=True))
+        if candidate.is_symlink() or not resolved.is_file():
+            abort(404)
+    except (OSError, RuntimeError, ValueError):
+        abort(404)
+    return send_file(
+        resolved,
+        mimetype='image/' + resolved.suffix.lower().lstrip('.')
+        if item['media_type'] == 'image' else None,
+        as_attachment=False,
+        conditional=True,
+        max_age=300,
+    )
+
+
 @app.route('/marketing')
 @admin_required
 def ai_marketing():
