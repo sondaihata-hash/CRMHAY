@@ -5,7 +5,7 @@ import importlib.util
 import pkgutil
 import secrets
 import werkzeug
-from flask import Flask, abort, g, has_app_context, render_template, request, redirect, url_for, flash, Response, send_file, session
+from flask import Flask, abort, g, has_app_context, render_template, request, redirect, url_for, flash, Response, send_file, session, jsonify
 from flask_sqlalchemy import SQLAlchemy
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from datetime import date, datetime, timedelta, timezone
