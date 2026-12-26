@@ -433,3 +433,24 @@ Các khoản tiền VND nhập từ web/mobile được chuẩn hóa về đồn
 (0,5 đồng trở lên làm tròn lên); số lượng sản phẩm vẫn hỗ trợ phần thập phân.
 Để giữ chính xác khi lưu vào các cột tiền hiện tại, mỗi khoản không được vượt
 quá 9.007.199.254.740.991 đồng.
+
+## AI Marketing (giai đoạn 1: bản nháp và duyệt nội dung)
+
+Mục **AI Marketing** dành cho Admin, tạo bản nháp tiếng Việt bằng Ollama cục bộ
+và gắn bản nháp với các Fanpage đã liên kết trong cùng tổ chức. Cấu hình mặc
+định: model `qwen2.5:3b`, endpoint
+`http://127.0.0.1:11434/api/generate`. Có thể đổi bằng
+`CRM_MARKETING_AI_URL` (chỉ chấp nhận HTTP loopback trên cổng 11434 và đường
+dẫn `/api/generate`) và `CRM_MARKETING_AI_MODEL`.
+
+Bản nháp luôn ở trạng thái **Chờ duyệt**. Nút Duyệt chỉ chuyển trạng thái thành
+**Đã duyệt · Chưa đăng**; giai đoạn này chưa gọi Facebook Publishing API,
+không tự đăng bài và không tạo lịch tự động. AI được nhắc không tự bịa giá,
+khuyến mãi, bảo hành hoặc thông số sản phẩm. Nếu Ollama chưa chạy hoặc model
+chưa được cài, CRM hiển thị lỗi và không tạo bản nháp giả.
+
+Dữ liệu AI Marketing được lưu trong bảng mới `marketing_content_draft`,
+tách theo `organization_id`; `db.create_all()` tạo bảng mới mà không thay đổi
+các bảng khách hàng, đơn hàng, Messenger hay dữ liệu hiện có. Các giai đoạn tiếp
+theo sẽ bổ sung kho Media hybrid trên Windows, nghiên cứu thị trường có nguồn,
+lịch tạo nội dung hằng ngày và xuất bản Facebook sau bước duyệt.
