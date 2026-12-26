@@ -7982,6 +7982,7 @@ def marketing_creative_agent_status():
     return jsonify({'ok': True, 'jobs': [{
         'id': job.id, 'draft_id': job.draft_id, 'brand': job.brand,
         'status': job.status, 'result_path': job.result_path,
+        'preview_url': url_for('marketing_creative_agent_preview', job_id=job.id) if job.status == 'completed' and job.result_path else None,
         'error_message': job.error_message,
         'created_at': job.created_at.strftime('%d/%m/%Y %H:%M') if job.created_at else '',
     } for job in jobs]})
