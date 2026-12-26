@@ -312,6 +312,16 @@
       </div>
     </div>
   </form>
+  <div class="border rounded p-3 mt-3" id="creative-output-panel">
+    <h3 class="h6 mb-2">Kết quả tác vụ và nhập vào thư viện</h3>
+    <p class="small text-secondary">Sau khi gửi tác vụ, nhập mã tác vụ hiển thị trong thông báo để kiểm tra đầu ra. Chỉ các tệp được ComfyUI ghi nhận mới được nhập.</p>
+    <div class="input-group">
+      <input class="form-control" id="creative-prompt-id" maxlength="64" placeholder="Mã tác vụ ComfyUI (prompt_id)">
+      <button class="btn btn-outline-primary" type="button" id="creative-check-output">Kiểm tra kết quả</button>
+    </div>
+    <div class="small text-secondary mt-2" id="creative-output-status" role="status"></div>
+    <div class="row g-2 mt-1" id="creative-output-list"></div>
+  </div>
   <p class="small text-secondary mt-3 mb-0">An toàn xuất bản: tác vụ chỉ tạo tệp trong ComfyUI. Không tự gắn vào bài đăng, không tự đăng Facebook/TikTok. Nhân viên vẫn phải kiểm tra và duyệt thủ công.</p>
 </section>
 <script>
@@ -335,6 +345,58 @@
   };
   button.addEventListener("click", check);
   check();
+
+  const checkOutput = document.getElementById("creative-check-output");
+  const promptInput = document.getElementById("creative-prompt-id");
+  const outputStatus = document.getElementById("creative-output-status");
+  const outputList = document.getElementById("creative-output-list");
+  if (checkOutput && promptInput && outputStatus && outputList) {
+    const csrf = document.querySelector('#marketing-creative-engine input[name="_csrf_token"]')?.value || "";
+    checkOutput.addEventListener("click", async () => {
+      const promptId = promptInput.value.trim();
+      outputList.replaceChildren();
+      if (!/^[a-fA-F0-9-]{8,64}$/.test(promptId)) {
+        outputStatus.textContent = "Mã tác vụ không hợp lệ.";
+        return;
+      }
+      outputStatus.textContent = "Đang kiểm tra lịch sử ComfyUI…";
+      try {
+        const response = await fetch("/marketing/creative/history?prompt_id=" + encodeURIComponent(promptId), {headers: {"Accept": "application/json"}});
+        const data = await response.json();
+        if (!response.ok || !data.ok) throw new Error(data.message || "Không đọc được lịch sử tác vụ.");
+        const outputs = Array.isArray(data.outputs) ? data.outputs : [];
+        outputStatus.textContent = outputs.length
+          ? "Tìm thấy " + outputs.length + " tệp đầu ra. Chọn tệp muốn nhập vào thư viện."
+          : "Chưa có tệp đầu ra. Tác vụ có thể đang chạy hoặc workflow chưa xuất media.";
+        outputs.forEach(output => {
+          const col = document.createElement("div");
+          col.className = "col-12 col-md-6";
+          const card = document.createElement("div");
+          card.className = "border rounded p-2 h-100";
+          const label = document.createElement("div");
+          label.className = "small fw-semibold text-break";
+          label.textContent = output.filename + " · " + output.media_kind;
+          const form = document.createElement("form");
+          form.method = "post";
+          form.action = "/marketing/creative/import";
+          form.className = "mt-2";
+          const csrfField = document.createElement("input");
+          csrfField.type = "hidden"; csrfField.name = "_csrf_token"; csrfField.value = csrf;
+          const idField = document.createElement("input");
+          idField.type = "hidden"; idField.name = "prompt_id"; idField.value = promptId;
+          const outputField = document.createElement("input");
+          outputField.type = "hidden"; outputField.name = "output_json"; outputField.value = JSON.stringify(output);
+          const submit = document.createElement("button");
+          submit.type = "submit"; submit.className = "btn btn-outline-success btn-sm";
+          submit.textContent = "Nhập vào thư viện media";
+          form.append(csrfField, idField, outputField, submit);
+          card.append(label, form); col.append(card); outputList.append(col);
+        });
+      } catch (error) {
+        outputStatus.textContent = error.message || "Lỗi kiểm tra tác vụ.";
+      }
+    });
+  }
 })();
 </script>
 
