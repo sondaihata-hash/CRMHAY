@@ -438,3 +438,65 @@ def test_daily_marketing_draft_automatically_queues_creative_agent_job(monkeypat
                 organization_id=organization_id, local_date=date(2027, 1, 4),
             ).delete(synchronize_session=False)
             db.session.commit()
+
+
+
+def test_daily_marketing_auto_approval_is_opt_in(monkeypatch):
+    from datetime import date
+    page_id = f'DAILY_AUTO_APPROVE_{uuid.uuid4().hex}'
+    with app.app_context():
+        organization_id = default_organization_id()
+        db.session.add(FacebookInboxPage(
+            organization_id=organization_id,
+            page_id=page_id,
+            page_name='ROSAROCK Daily Test',
+        ))
+        settings = app_module.MarketingDailyDraftSettings.query.filter_by(
+            organization_id=organization_id,
+        ).first()
+        if settings is None:
+            settings = app_module.MarketingDailyDraftSettings(
+                organization_id=organization_id, enabled=True, auto_approve=True,
+            )
+            db.session.add(settings)
+        else:
+            settings.auto_approve = True
+        db.session.commit()
+
+    monkeypatch.setattr(
+        app_module, 'generate_marketing_copy_with_local_ai',
+        lambda topic, page_names: ('Bài tự duyệt', 'Nội dung đã tạo tự động.'),
+    )
+    run_date = date(2027, 1, 5)
+    try:
+        assert app_module._create_daily_marketing_draft_for_org(organization_id, run_date)
+        with app.app_context():
+            draft = MarketingContentDraft.query.filter_by(
+                organization_id=organization_id, title='Bài tự duyệt',
+            ).one()
+            assert draft.status == 'approved'
+            assert draft.reviewed_at is not None
+            job = app_module.CreativeAgentJob.query.filter_by(
+                organization_id=organization_id, draft_id=draft.id,
+            ).one()
+            assert job.status == 'queued'
+    finally:
+        with app.app_context():
+            draft = MarketingContentDraft.query.filter_by(
+                organization_id=organization_id, title='Bài tự duyệt',
+            ).first()
+            if draft:
+                app_module.CreativeAgentJob.query.filter_by(
+                    organization_id=organization_id, draft_id=draft.id,
+                ).delete(synchronize_session=False)
+                db.session.delete(draft)
+            app_module.MarketingDailyDraftRun.query.filter_by(
+                organization_id=organization_id, local_date=run_date,
+            ).delete(synchronize_session=False)
+            app_module.MarketingDailyDraftSettings.query.filter_by(
+                organization_id=organization_id,
+            ).update({'auto_approve': False})
+            FacebookInboxPage.query.filter_by(page_id=page_id).delete(
+                synchronize_session=False,
+            )
+            db.session.commit()
