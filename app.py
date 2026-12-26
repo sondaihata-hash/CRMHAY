@@ -327,6 +327,23 @@ class MarketingContentDraft(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
+class CreativeAgentJob(db.Model):
+    """Organization-scoped, fixed-purpose local image-generation job."""
+    __tablename__ = 'creative_agent_job'
+    id = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=False, index=True)
+    draft_id = db.Column(db.Integer, db.ForeignKey('marketing_content_draft.id'), nullable=False, index=True)
+    brand = db.Column(db.String(20), nullable=False)
+    size = db.Column(db.Integer, nullable=False, default=512)
+    steps = db.Column(db.Integer, nullable=False, default=20)
+    status = db.Column(db.String(20), nullable=False, default='queued', index=True)
+    result_path = db.Column(db.String(500), nullable=True)
+    error_message = db.Column(db.String(500), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    started_at = db.Column(db.DateTime, nullable=True)
+    finished_at = db.Column(db.DateTime, nullable=True)
+
+
 class MarketingDailyDraftSettings(db.Model):
     """Per-organization opt-in and Vietnam local generation time."""
     __tablename__ = 'marketing_daily_draft_settings'
@@ -7880,6 +7897,174 @@ def ai_marketing_creative_import():
         'success',
     )
     return redirect(url_for('ai_marketing'))
+
+
+# Windows AI Agent API. These endpoints are public at the Flask auth layer but
+# require a per-organization bearer token and accept only fixed image jobs.
+def _creative_agent_org_from_token():
+    auth = request.headers.get('Authorization', '')
+    if not auth.startswith('Bearer '):
+        return None
+    supplied = hashlib.sha256(auth[7:].encode('utf-8')).hexdigest()
+    if len(auth) < 20:
+        return None
+    credential = Setting.query.filter_by(key='creative_agent_token_sha256').all()
+    for item in credential:
+        if item.organization_id and secrets.compare_digest(item.value or '', supplied):
+            return item.organization_id
+    return None
+
+
+@app.route('/marketing/creative/agent/enroll', methods=['POST'])
+@admin_required
+def marketing_creative_agent_enroll():
+    organization_id = active_organization_id()
+    if not organization_id:
+        return jsonify({'ok': False, 'message': 'Không xác định được tổ chức.'}), 400
+    token = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(token.encode('utf-8')).hexdigest()
+    setting = Setting.query.filter_by(
+        organization_id=organization_id, key='creative_agent_token_sha256',
+    ).first()
+    if setting:
+        setting.value = digest
+    else:
+        db.session.add(Setting(
+            organization_id=organization_id,
+            key='creative_agent_token_sha256',
+            value=digest,
+            description='Hash khóa xác thực Windows AI Agent',
+        ))
+    record_audit('marketing.creative_agent_enrolled', 'CreativeAgent', None,
+                 {'credential_rotated': True}, organization_id=organization_id)
+    db.session.commit()
+    return jsonify({
+        'ok': True, 'token': token,
+        'message': 'Sao chép khóa ngay và lưu trong tệp .env trên máy Windows. Khóa cũ đã bị thu hồi.',
+    })
+
+
+@app.route('/marketing/creative/agent/jobs', methods=['POST'])
+@admin_required
+def marketing_creative_agent_queue():
+    payload = request.get_json(silent=True) or {}
+    try:
+        draft_id = int(payload.get('draft_id') or 0)
+        size = int(payload.get('size') or 512)
+        steps = int(payload.get('steps') or 20)
+    except (TypeError, ValueError):
+        return jsonify({'ok': False, 'message': 'Thông số không hợp lệ.'}), 400
+    brand = str(payload.get('brand') or 'IHATA').strip().upper()
+    if brand not in {'IHATA', 'ROSAROCK'} or size not in {512, 640} or steps not in {15, 20, 25}:
+        return jsonify({'ok': False, 'message': 'Thương hiệu hoặc cấu hình ảnh không hợp lệ.'}), 400
+    draft = MarketingContentDraft.query.filter_by(
+        id=draft_id, organization_id=active_organization_id(), status='pending_review',
+    ).first()
+    if not draft:
+        return jsonify({'ok': False, 'message': 'Không tìm thấy bản nháp đang chờ kiểm duyệt.'}), 404
+    job = CreativeAgentJob(
+        organization_id=active_organization_id(), draft_id=draft.id,
+        brand=brand, size=size, steps=steps, status='queued',
+    )
+    db.session.add(job)
+    record_audit('marketing.creative_agent_job_queued', 'CreativeAgentJob', job.id,
+                 {'draft_id': draft.id, 'brand': brand}, organization_id=active_organization_id())
+    db.session.commit()
+    return jsonify({'ok': True, 'job_id': job.id, 'status': job.status})
+
+
+@app.route('/api/creative-agent/next', methods=['GET'])
+def api_creative_agent_next():
+    organization_id = _creative_agent_org_from_token()
+    if not organization_id:
+        return jsonify({'ok': False, 'message': 'Xác thực Agent thất bại.'}), 401
+    job = CreativeAgentJob.query.filter_by(
+        organization_id=organization_id, status='queued',
+    ).order_by(CreativeAgentJob.created_at.asc()).with_for_update().first()
+    if not job:
+        return jsonify({'ok': True, 'job': None})
+    draft = MarketingContentDraft.query.filter_by(
+        id=job.draft_id, organization_id=organization_id, status='pending_review',
+    ).first()
+    if not draft:
+        job.status = 'failed'
+        job.error_message = 'Bản nháp không còn ở trạng thái chờ kiểm duyệt.'
+        job.finished_at = datetime.utcnow()
+        db.session.commit()
+        return jsonify({'ok': True, 'job': None})
+    job.status = 'running'
+    job.started_at = datetime.utcnow()
+    db.session.commit()
+    return jsonify({'ok': True, 'job': {
+        'id': job.id, 'brand': job.brand, 'size': job.size, 'steps': job.steps,
+        'title': draft.title, 'topic': draft.topic, 'body': draft.body[:1800],
+    }})
+
+
+@app.route('/api/creative-agent/jobs/<job_id>/complete', methods=['POST'])
+def api_creative_agent_complete(job_id):
+    organization_id = _creative_agent_org_from_token()
+    if not organization_id:
+        return jsonify({'ok': False, 'message': 'Xác thực Agent thất bại.'}), 401
+    job = CreativeAgentJob.query.filter_by(
+        id=job_id, organization_id=organization_id, status='running',
+    ).first()
+    if not job:
+        return jsonify({'ok': False, 'message': 'Không tìm thấy tác vụ đang chạy.'}), 404
+    payload = request.get_json(silent=True) or {}
+    try:
+        raw = base64.b64decode(str(payload.get('image_base64') or ''), validate=True)
+    except (ValueError, TypeError):
+        return jsonify({'ok': False, 'message': 'Dữ liệu ảnh không hợp lệ.'}), 400
+    if not raw or len(raw) > 7 * 1024 * 1024:
+        return jsonify({'ok': False, 'message': 'Ảnh rỗng hoặc vượt giới hạn 7 MB.'}), 413
+    if raw.startswith(b'\\x89PNG\\r\\n\\x1a\\n'):
+        extension = 'png'
+    elif raw.startswith(b'\\xff\\xd8\\xff'):
+        extension = 'jpg'
+    else:
+        return jsonify({'ok': False, 'message': 'Chỉ nhận ảnh PNG hoặc JPEG hợp lệ.'}), 415
+    roots = configured_media_roots()
+    if not roots:
+        return jsonify({'ok': False, 'message': 'Chưa cấu hình thư mục media.'}), 503
+    output_dir = Path(roots[0]) / 'AI_GENERATED'
+    output_dir.mkdir(parents=True, exist_ok=True)
+    filename = 'agent_' + job.id.replace('-', '') + '.' + extension
+    destination = output_dir / filename
+    temporary = destination.with_suffix(destination.suffix + '.tmp')
+    try:
+        with open(temporary, 'xb') as handle:
+            handle.write(raw)
+        os.replace(temporary, destination)
+    except OSError:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return jsonify({'ok': False, 'message': 'Không lưu được ảnh vào thư viện.'}), 500
+    job.status = 'completed'
+    job.result_path = str(Path('AI_GENERATED') / filename)
+    job.finished_at = datetime.utcnow()
+    db.session.commit()
+    return jsonify({'ok': True, 'status': job.status, 'relative_path': job.result_path})
+
+
+@app.route('/api/creative-agent/jobs/<job_id>/fail', methods=['POST'])
+def api_creative_agent_fail(job_id):
+    organization_id = _creative_agent_org_from_token()
+    if not organization_id:
+        return jsonify({'ok': False, 'message': 'Xác thực Agent thất bại.'}), 401
+    job = CreativeAgentJob.query.filter_by(
+        id=job_id, organization_id=organization_id, status='running',
+    ).first()
+    if not job:
+        return jsonify({'ok': False, 'message': 'Không tìm thấy tác vụ đang chạy.'}), 404
+    payload = request.get_json(silent=True) or {}
+    job.status = 'failed'
+    job.error_message = str(payload.get('message') or 'Agent không hoàn thành tác vụ.')[:500]
+    job.finished_at = datetime.utcnow()
+    db.session.commit()
+    return jsonify({'ok': True, 'status': job.status})
 
 
 @app.route('/marketing/creative/auto', methods=['POST'])
