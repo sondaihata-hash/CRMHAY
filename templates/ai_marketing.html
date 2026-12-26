@@ -22,10 +22,11 @@
       <h2 class="section-title">AI viết bản nháp</h2>
       <p class="text-secondary mt-2">Dùng Ollama cục bộ, không gửi nội dung sang OpenAI hoặc Google API. AI không được tự bịa giá, khuyến mãi hay cam kết sản phẩm.</p>
     </div>
-    <span class="badge text-bg-light align-self-start">Media: Hybrid · giai đoạn kết nối kho ảnh/video tiếp theo</span>
+    <span class="badge text-bg-light align-self-start">Media: Hybrid · chọn tư liệu trước khi tạo bài</span>
   </div>
   <form method="post" action="{{ url_for('ai_marketing_generate') }}" class="mt-3">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="selected_media" id="selected-marketing-media" value="[]">
     <div class="mb-3">
       <label class="form-label fw-semibold" for="marketing-topic">Chủ đề hoặc mục tiêu bài đăng</label>
       <textarea class="form-control" id="marketing-topic" name="topic" rows="3" maxlength="500" required placeholder="Ví dụ: Giới thiệu ưu điểm thẩm mỹ của sơn đá tự nhiên IHATA cho mặt tiền biệt thự."></textarea>
@@ -155,12 +156,42 @@
       const labels = [item.brand, item.sample_code, item.category, item.extension].filter(Boolean).join(" · ");
       const meta = make("div", "small text-secondary mt-1", labels);
       const path = make("div", "small text-secondary mt-1 text-break", item.folder_path || "Thư mục gốc");
-      card.append(media, name, meta, path);
+      const chooseLabel = make("label", "small d-flex align-items-center gap-2 mt-2");
+      const choose = make("input", "form-check-input mt-0");
+      choose.type = "checkbox";
+      choose.className = "marketing-media-select";
+      choose.dataset.root = String(item.root_index);
+      choose.dataset.path = item.relative_path;
+      chooseLabel.append(choose, make("span", "", "Chọn làm tư liệu cho bài đăng"));
+      card.append(media, name, meta, path, chooseLabel);
       col.append(card);
       results.append(col);
     });
     if (!filtered.length) results.append(make("div", "col-12 text-secondary py-3", "Không tìm thấy tư liệu phù hợp."));
   };
+  const selectionInput = document.getElementById("selected-marketing-media");
+  const generationForm = document.querySelector('form[action*="ai_marketing_generate"]');
+  const syncSelection = () => {
+    const selected = Array.from(results.querySelectorAll(".marketing-media-select:checked"));
+    if (selected.length > 8) {
+      selected[selected.length - 1].checked = false;
+      status.textContent = "Chỉ được chọn tối đa 8 tư liệu cho một bản nháp.";
+    }
+    const values = Array.from(results.querySelectorAll(".marketing-media-select:checked")).map(box => ({
+      root_index: Number(box.dataset.root), relative_path: box.dataset.path
+    }));
+    if (selectionInput) selectionInput.value = JSON.stringify(values);
+    const count = values.length;
+    const hint = document.getElementById("marketing-media-selection-count");
+    if (hint) hint.textContent = "Đã chọn " + count + "/8 tư liệu.";
+  };
+  results.addEventListener("change", event => {
+    if (event.target.matches(".marketing-media-select")) syncSelection();
+  });
+  if (generationForm) generationForm.addEventListener("submit", syncSelection);
+  const selectionHint = make("div", "small text-primary mt-2", "Đã chọn 0/8 tư liệu.");
+  selectionHint.id = "marketing-media-selection-count";
+  status.parentNode.insertBefore(selectionHint, results);
   const load = async () => {
     status.textContent = "Đang quét thư mục media…";
     try {

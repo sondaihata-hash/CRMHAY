@@ -7706,6 +7706,12 @@ def facebook_messenger_monitor_status():
     }
 
 
+def _normalized_marketing_text(value):
+    decomposed = unicodedata.normalize('NFKD', str(value or '').casefold())
+    plain = ''.join(char for char in decomposed if not unicodedata.combining(char))
+    return re.sub(r'[^a-z0-9]+', ' ', plain).strip()
+
+
 def generate_marketing_copy_with_local_ai(topic, page_names):
     """Generate a Vietnamese draft with a local Ollama-compatible endpoint only."""
     endpoint = os.environ.get(
@@ -7846,9 +7852,73 @@ def ai_marketing_generate():
     if not pages:
         flash('Chọn ít nhất một Fanpage đã kết nối trước khi tạo nội dung.', 'warning')
         return redirect(url_for('ai_marketing'))
+    selected_media_raw = (request.form.get('selected_media') or '').strip()
+    selected_media = []
+    if selected_media_raw:
+        try:
+            submitted_media = json.loads(selected_media_raw)
+        except (TypeError, ValueError):
+            flash('Danh sách tư liệu được chọn không hợp lệ.', 'warning')
+            return redirect(url_for('ai_marketing'))
+        if not isinstance(submitted_media, list) or len(submitted_media) > 8:
+            flash('Mỗi bản nháp chỉ được chọn tối đa 8 ảnh/video.', 'warning')
+            return redirect(url_for('ai_marketing'))
+        roots = configured_media_roots()
+        current_index = scan_media_roots(roots)
+        for entry in submitted_media:
+            if not isinstance(entry, dict):
+                flash('Thông tin tư liệu không hợp lệ.', 'warning')
+                return redirect(url_for('ai_marketing'))
+            try:
+                root_index = int(entry.get('root_index'))
+            except (TypeError, ValueError):
+                flash('Tư liệu được chọn không còn hợp lệ. Hãy quét lại thư viện.', 'warning')
+                return redirect(url_for('ai_marketing'))
+            relative_path = entry.get('relative_path')
+            if not isinstance(relative_path, str) or not relative_path or len(relative_path) > 1000:
+                flash('Đường dẫn tư liệu không hợp lệ.', 'warning')
+                return redirect(url_for('ai_marketing'))
+            matched = next((item for item in current_index
+                if item.get('root_index') == root_index
+                and item.get('relative_path') == relative_path), None)
+            if not matched:
+                flash('Có tư liệu không còn trong thư viện. Hãy quét lại và chọn lại.', 'warning')
+                return redirect(url_for('ai_marketing'))
+            selected_media.append({
+                'name': matched['name'],
+                'relative_path': matched['relative_path'],
+                'root_index': matched['root_index'],
+                'media_type': matched['media_type'],
+                'brand': matched.get('brand'),
+                'sample_code': matched.get('sample_code'),
+                'category': matched.get('category'),
+            })
+        brands = {item['brand'] for item in selected_media if item.get('brand')}
+        samples = {item['sample_code'] for item in selected_media if item.get('sample_code')}
+        if len(brands) > 1 or len(samples) > 1:
+            flash('Không thể trộn tư liệu khác thương hiệu hoặc khác mã mẫu trong cùng một bản nháp.', 'warning')
+            return redirect(url_for('ai_marketing'))
+        topic_norm = _normalized_marketing_text(topic)
+        if brands and not any(_normalized_marketing_text(brand) in topic_norm for brand in brands):
+            flash('Chủ đề phải nêu đúng thương hiệu của tư liệu đã chọn.', 'warning')
+            return redirect(url_for('ai_marketing'))
+        if samples and not any(_normalized_marketing_text(code) in topic_norm for code in samples):
+            flash('Chủ đề phải có đúng mã mẫu của tư liệu đã chọn.', 'warning')
+            return redirect(url_for('ai_marketing'))
+    generation_topic = topic
+    if selected_media:
+        media_context = '; '.join(
+            f"{item['name']} (thương hiệu: {item.get('brand') or 'chưa xác định'}, "
+            f"mã mẫu: {item.get('sample_code') or 'chưa xác định'}, "
+            f"loại: {item['media_type']})" for item in selected_media
+        )
+        generation_topic += (
+            '\\nTư liệu thực tế được người dùng chọn: ' + media_context
+            + '. Chỉ mô tả đúng tư liệu này; không suy đoán đặc tính, giá hoặc cam kết.'
+        )
     try:
         title, body = generate_marketing_copy_with_local_ai(
-            topic, [page.page_name for page in pages],
+            generation_topic, [page.page_name for page in pages],
         )
     except RuntimeError as error:
         flash(str(error), 'danger')
@@ -7864,7 +7934,8 @@ def ai_marketing_generate():
     draft = MarketingContentDraft(
         organization_id=organization_id, title=title, topic=topic, body=body,
         target_page_ids=json.dumps([page.page_id for page in pages]),
-        media_mode='hybrid', status='pending_review', scheduled_at=scheduled_at,
+        media_mode='hybrid', media_manifest=json.dumps(selected_media, ensure_ascii=False),
+        status='pending_review', scheduled_at=scheduled_at,
         created_by=current_user().id,
     )
     db.session.add(draft)
