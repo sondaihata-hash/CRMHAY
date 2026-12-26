@@ -28,7 +28,7 @@ Optional:
 
 The media root must already exist and be accessible by the CRMHAY process. Imported files are saved under its `AI_GENERATED` subfolder.
 
-## Hardware note: 4 GB VRAM / 16 GB RAM
+## Offline FFmpeg video builder\n\nThe AI Marketing media library includes a slideshow builder. Select up to eight indexed images, choose square/landscape/portrait output and scene duration, then build an MP4 with cross-fade transitions. It uses FFmpeg locally (no API and no GPU requirement) and saves the result under `AI_GENERATED/`. Install FFmpeg and ensure `ffmpeg` is available on PATH; optionally set `CRM_FFMPEG_BIN` to its executable path. This first version uses still images only and does not add music, voiceover, captions, or animate source packaging/material.\n\n## Hardware note: 4 GB VRAM / 16 GB RAM
 
 Start with lightweight SD 1.5 image workflows and low resolution/batch size. Do not assume that large video diffusion models will run reliably on 4 GB VRAM. For video, prefer a lightweight frame-generation workflow only after validating it on the actual machine; otherwise use CRMHAY's offline FFmpeg editing pipeline to animate, sequence, transition, and export approved still images. Model downloads may be large but do not incur API charges.
 
