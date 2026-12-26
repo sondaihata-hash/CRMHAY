@@ -1,40 +1,61 @@
-# CRMHAY AI Creative Engine (0 USD API)
+# CRMHAY AI Creative Engine — Windows Agent (0 USD API)
 
-## Design
+## Kiến trúc
 
-- Text generation remains local through Ollama.
-- Image/video generation is submitted to a ComfyUI instance on the same machine.
-- CRMHAY does not call paid image/video providers or require API keys.
-- Generated files are imported only after an administrator explicitly selects **Nhập vào thư viện media**.
-- Import writes to `AI_GENERATED/` under the first configured marketing media root. On Windows, the default root is `E:\\HAY DÙNG`.
-- Importing a file does not approve or publish a social post. The existing human review workflow remains mandatory.
+Khi CRMHAY chạy trên cloud, Ollama và ComfyUI không thể được gọi bằng địa chỉ 127.0.0.1 từ máy chủ cloud. Vì vậy Windows Agent chạy trên PC của người dùng và chủ động kết nối ra CRMHAY qua HTTPS; không mở cổng inbound trên router/firewall.
 
-## Windows setup
+Luồng xử lý:
+1. Quản trị viên vào CRMHAY → AI Marketing → Windows AI Agent.
+2. Bấm **Cấp / đổi khóa Agent**. Khóa chỉ hiển thị một lần. Cấp khóa mới thu hồi khóa cũ.
+3. Lưu khóa vào biến môi trường `CRM_AGENT_TOKEN` trên máy Windows.
+4. Cài Ollama với model `qwen2.5:3b`, cài ComfyUI và checkpoint SD 1.5.
+5. Chạy `scripts/windows_creative_agent.py`. Agent poll CRM theo HTTPS, nhận tác vụ, tự viết prompt tiếng Việt bằng Ollama, chạy workflow cố định qua ComfyUI, giữ bản sao cục bộ và gửi ảnh về CRM.
+6. CRM lưu ảnh trong `AI_GENERATED/` của media root đã cấu hình. Tác vụ và kết quả hiển thị trong bảng trạng thái Agent.
 
-1. Install a compatible Python/Git runtime and ComfyUI using the official ComfyUI Windows installation instructions.
-2. Start ComfyUI locally and confirm that `http://127.0.0.1:8188/system_stats` returns JSON in the same Windows session/host where CRMHAY runs.
-3. In ComfyUI, build a workflow and use **Save (API Format)**. Do not paste the normal UI workflow JSON; CRMHAY expects the API format.
-4. In the positive text encoder input, replace the fixed prompt with the literal placeholder `{{PROMPT}}`. If the workflow uses a seed input that accepts text, the optional literal `{{SEED}}` is replaced with a random numeric seed.
-5. Open CRMHAY → AI Marketing → AI Creative Engine. Check the local connection, select image/video, paste the workflow JSON and enter a prompt.
-6. Submit the task. Copy the returned ComfyUI prompt ID from the success notification, enter it in **Kết quả tác vụ**, and select **Kiểm tra kết quả**.
-7. Select an output and click **Nhập vào thư viện media**. The file is copied to `E:\\HAY DÙNG\\AI_GENERATED` when using the default Windows media root, then appears after refreshing the media library.
+## Cấu hình Windows
 
-## Environment variables
+Yêu cầu:
+- Windows 10/11, Python 3.10+.
+- Ollama đang chạy tại `http://127.0.0.1:11434`, đã tải model `qwen2.5:3b`.
+- ComfyUI đang chạy tại `http://127.0.0.1:8188`.
+- Checkpoint Stable Diffusion 1.5 tương thích, mặc định `v1-5-pruned-emaonly-fp16.safetensors`.
+- RAM 16 GB / VRAM 4 GB: bắt đầu với 512×512, batch 1, 15–20 bước. Không chọn 640 nếu thiếu VRAM.
 
-Optional:
+Mở PowerShell trong thư mục repo và chạy:
 
-- `CRM_CREATIVE_COMFYUI_URL=http://127.0.0.1:8188` — loopback only; non-local hosts and remote API URLs are rejected.
-- `CRM_MARKETING_MEDIA_ROOTS` — one or more existing media directories separated by the platform path separator. If unset on Windows, CRMHAY uses `E:\\HAY DÙNG`.
+```powershell
+$env:CRM_AGENT_URL = "https://www.crmhay.cloud"
+$env:CRM_AGENT_TOKEN = Read-Host "Dán khóa Agent vừa cấp"
+$env:CRM_AGENT_OLLAMA_URL = "http://127.0.0.1:11434"
+$env:CRM_AGENT_OLLAMA_MODEL = "qwen2.5:3b"
+$env:CRM_AGENT_COMFY_URL = "http://127.0.0.1:8188"
+$env:CRM_AGENT_CHECKPOINT = "v1-5-pruned-emaonly-fp16.safetensors"
+$env:CRM_AGENT_OUTPUT_DIR = "E:\HAY DÙNG\AI_GENERATED"
+python scripts\windows_creative_agent.py
+```
 
-The media root must already exist and be accessible by the CRMHAY process. Imported files are saved under its `AI_GENERATED` subfolder.
+Không ghi khóa vào Git, file cấu hình dùng chung, ảnh chụp màn hình hoặc tin nhắn công khai. Đóng cửa sổ PowerShell sẽ dừng Agent; chạy lại các lệnh trên để khởi động lại. Không chạy nhiều bản Agent cùng lúc.
 
-## Offline FFmpeg video builder\n\nThe AI Marketing media library includes a slideshow builder. Select up to eight indexed images, choose square/landscape/portrait output and scene duration, then build an MP4 with cross-fade transitions. It uses FFmpeg locally (no API and no GPU requirement) and saves the result under `AI_GENERATED/`. Install FFmpeg and ensure `ffmpeg` is available on PATH; optionally set `CRM_FFMPEG_BIN` to its executable path. This first version uses still images only and does not add music, voiceover, captions, or animate source packaging/material.\n\n## Hardware note: 4 GB VRAM / 16 GB RAM
+## Vận hành
 
-Start with lightweight SD 1.5 image workflows and low resolution/batch size. Do not assume that large video diffusion models will run reliably on 4 GB VRAM. For video, prefer a lightweight frame-generation workflow only after validating it on the actual machine; otherwise use CRMHAY's offline FFmpeg editing pipeline to animate, sequence, transition, and export approved still images. Model downloads may be large but do not incur API charges.
+- Chỉ bản nháp CRM đang ở trạng thái `pending_review` mới được đưa vào hàng đợi.
+- Agent chỉ nhận tác vụ tạo ảnh có cấu trúc cố định; không nhận lệnh shell, workflow tùy ý hoặc đường dẫn tệp từ CRM.
+- CRM chỉ nhận PNG/JPEG tối đa 5 MB.
+- Agent giữ bản sao cục bộ; CRM lưu ảnh trả về trong thư viện media.
+- Nếu Agent tắt, tác vụ vẫn ở trạng thái `queued` và sẽ được nhận khi Agent chạy lại.
+- Nếu tác vụ thất bại, kiểm tra log trong cửa sổ PowerShell, Ollama và ComfyUI.
+- Không tự duyệt, không tự đăng Facebook/TikTok. Người dùng vẫn kiểm tra ảnh và duyệt nội dung thủ công.
 
-## Safety and limitations
+## Bảo mật và giới hạn hiện tại
 
-- The workflow JSON is administrator-supplied and is executed by the local ComfyUI installation. Only paste workflows and custom nodes from trusted sources.
-- ComfyUI must run on the same host as CRMHAY because the connector intentionally allows loopback only. A cloud CRM deployment cannot reach a ComfyUI service running on a private Windows PC without a separately designed authenticated local agent/tunnel.
-- A ComfyUI output is not automatically a CRM post, is not automatically approved, and is never automatically published.
-- No API key is required and no paid API call is made by this adapter.
+- Agent chỉ kết nối Ollama/ComfyUI qua loopback trên PC và CRM qua HTTPS.
+- Token được lưu dưới dạng SHA-256 trên CRM; token gốc chỉ hiển thị lúc cấp.
+- Cấp token mới thu hồi token cũ. Nếu nghi ngờ lộ token, cấp lại ngay.
+- API nhận ảnh có giới hạn kích thước; CRM kiểm tra chữ ký PNG/JPEG.
+- Cần cấu hình media root trên máy chủ CRM để ảnh gửi về được lưu.
+- Chưa có cơ chế tự cài đặt model, tự tải checkpoint hoặc tự khởi động Agent sau khi Windows đăng nhập.
+- Chưa xác nhận hiệu năng thực tế trên PC cho tới khi chạy thử Ollama/ComfyUI và hoàn thành tác vụ đầu tiên.
+
+## Lịch sử ComfyUI local cũ
+
+Các route ComfyUI trực tiếp trong CRM chỉ dùng khi CRM và ComfyUI chạy trên cùng máy. Với CRMHAY cloud và PC Windows cá nhân, hãy dùng Windows Agent ở trên thay vì phần kết nối ComfyUI trực tiếp.
