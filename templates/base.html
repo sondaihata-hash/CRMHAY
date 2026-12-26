@@ -504,6 +504,7 @@
             {% if user and user.role == 'admin' %}
               <li class="nav-item"><a class="nav-link {% if request.path.startswith('/sales-groups') %}active{% endif %}" {% if request.path.startswith('/sales-groups') %}aria-current="page"{% endif %} href="/sales-groups">Nhóm Sales</a></li>
               <li class="nav-item"><a class="nav-link {% if request.path.startswith('/settings') %}active{% endif %}" {% if request.path.startswith('/settings') %}aria-current="page"{% endif %} href="/settings">Settings</a></li>
+              <li class="nav-item"><a class="nav-link {% if request.path.startswith('/marketing') %}active{% endif %}" {% if request.path.startswith('/marketing') %}aria-current="page"{% endif %} href="{{ url_for('ai_marketing') }}">AI Marketing</a></li>
               <li class="nav-item"><a class="nav-link {% if request.path.startswith('/admin/users') %}active{% endif %}" {% if request.path.startswith('/admin/users') %}aria-current="page"{% endif %} href="/admin/users">Tài khoản Sales</a></li>
                 <li class="nav-item"><a class="nav-link {% if request.path.startswith('/admin/audit-log') %}active{% endif %}" {% if request.path.startswith('/admin/audit-log') %}aria-current="page"{% endif %} href="/admin/audit-log">Nhật ký</a></li>
               {% endif %}
