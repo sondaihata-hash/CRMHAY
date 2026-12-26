@@ -415,10 +415,13 @@ def test_daily_marketing_draft_automatically_queues_creative_agent_job(monkeypat
                 organization_id=organization_id, draft_id=draft.id,
             ).all()
             assert jobs
-            assert any(job.status == 'queued' for job in jobs)
-            assert job.brand in {'IHATA', 'ROSAROCK'}
-            assert job.size == 512
-            assert job.steps == 20
+            assert any(
+                job.status == 'queued'
+                and job.brand in {'IHATA', 'ROSAROCK'}
+                and job.size == 512
+                and job.steps == 20
+                for job in jobs
+            )
             assert draft.status == 'pending_review'
     finally:
         with app.app_context():
