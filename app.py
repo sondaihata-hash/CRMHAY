@@ -44,6 +44,7 @@ import io
 import json
 import hashlib
 import logging
+import mimetypes
 import math
 import os
 from pathlib import Path
@@ -7804,8 +7805,7 @@ def ai_marketing_media_preview():
         abort(404)
     return send_file(
         resolved,
-        mimetype='image/' + resolved.suffix.lower().lstrip('.')
-        if item['media_type'] == 'image' else None,
+        mimetype=mimetypes.guess_type(resolved.name)[0] or 'application/octet-stream',
         as_attachment=False,
         conditional=True,
         max_age=300,
