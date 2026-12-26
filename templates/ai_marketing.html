@@ -414,7 +414,19 @@
           thumb.style.maxWidth="180px"; thumb.style.maxHeight="140px"; thumb.style.objectFit="contain";
           resultCell.append(link,thumb);
         } else {
-          resultCell.textContent=job.result_path || job.error_message || "—";
+          resultCell.textContent=job.error_message || job.result_path || "Đang xử lý…";
+        }
+        if(job.video_url){
+          const videoLink=document.createElement("a");
+          videoLink.href=job.video_url; videoLink.target="_blank"; videoLink.rel="noopener";
+          videoLink.textContent="Mở video đã dựng";
+          videoLink.className="d-block mt-2 fw-semibold";
+          resultCell.append(videoLink);
+        } else if(job.status==="completed"){
+          const note=document.createElement("span");
+          note.textContent=" · Video chưa dựng được (kiểm tra FFmpeg/ảnh nguồn)";
+          note.className="d-block small text-warning mt-1";
+          resultCell.append(note);
         }
         tr.append(resultCell);
         jobsBody.append(tr);
