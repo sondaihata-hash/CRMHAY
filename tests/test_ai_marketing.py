@@ -218,3 +218,67 @@ def test_marketing_media_library_and_preview_are_admin_only(tmp_path, monkeypatc
         query_string={"root": item["root_index"], "path": "../outside.jpg"},
     )
     assert invalid.status_code == 404
+
+
+
+def test_marketing_draft_persists_only_indexed_media_and_rejects_unknown_paths(tmp_path, monkeypatch):
+    media_dir = tmp_path / "IHATA" / "IB24 302" / "Mau son"
+    media_dir.mkdir(parents=True)
+    media_file = media_dir / "sample.jpg"
+    media_file.write_bytes(b"sample")
+    monkeypatch.setattr(app_module, "configured_media_roots", lambda: [tmp_path])
+    monkeypatch.setattr(
+        app_module,
+        "generate_marketing_copy_with_local_ai",
+        lambda topic, page_names: ("Bài IHATA IB24 302", "Nội dung dựa trên tư liệu đã chọn."),
+    )
+    page_id = f"MEDIA_PAGE_{uuid.uuid4().hex}"
+    with app.app_context():
+        organization_id = default_organization_id()
+        db.session.add(FacebookInboxPage(
+            organization_id=organization_id, page_id=page_id, page_name="IHATA Media Page",
+        ))
+        db.session.commit()
+    try:
+        client = login_admin(app.test_client())
+        token = csrf_token(client, "/marketing")
+        payload = {
+            "_csrf_token": token,
+            "topic": "Giới thiệu mẫu sơn IHATA IB24 302",
+            "page_ids": [page_id],
+            "selected_media": __import__("json").dumps([{
+                "root_index": 0, "relative_path": "IHATA/IB24 302/Mau son/sample.jpg",
+            }]),
+        }
+        response = client.post("/marketing/drafts/generate", data=payload, follow_redirects=True)
+        assert response.status_code == 200
+        with app.app_context():
+            draft = MarketingContentDraft.query.filter_by(
+                organization_id=organization_id, topic=payload["topic"],
+            ).first()
+            assert draft is not None
+            manifest = __import__("json").loads(draft.media_manifest)
+            assert len(manifest) == 1
+            assert manifest[0]["relative_path"] == "IHATA/IB24 302/Mau son/sample.jpg"
+            assert manifest[0]["brand"] == "IHATA"
+            draft_id = draft.id
+
+        payload["topic"] = "Giới thiệu mẫu sơn IHATA IB24 302 lần hai"
+        payload["selected_media"] = __import__("json").dumps([{
+            "root_index": 0, "relative_path": "../outside.jpg",
+        }])
+        response = client.post("/marketing/drafts/generate", data=payload, follow_redirects=True)
+        assert response.status_code == 200
+        with app.app_context():
+            assert MarketingContentDraft.query.filter_by(
+                organization_id=organization_id, topic=payload["topic"],
+            ).count() == 0
+            db.session.query(MarketingContentDraft).filter_by(id=draft_id).delete()
+            db.session.commit()
+    finally:
+        with app.app_context():
+            MarketingContentDraft.query.filter_by(topic="Giới thiệu mẫu sơn IHATA IB24 302").delete(
+                synchronize_session=False,
+            )
+            FacebookInboxPage.query.filter_by(page_id=page_id).delete(synchronize_session=False)
+            db.session.commit()
