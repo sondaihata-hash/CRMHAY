@@ -20,6 +20,8 @@ SAMPLE_CODE_RE = re.compile(
 def configured_media_roots(value: str | None = None) -> list[Path]:
     """Resolve only explicitly configured roots; never accept paths from requests."""
     raw = os.environ.get("CRM_MARKETING_MEDIA_ROOTS", "") if value is None else value
+    if value is None and not raw and os.name == "nt":
+        raw = "E:\\HAY DÙNG"
     roots = []
     for item in raw.split(os.pathsep):
         item = item.strip()
