@@ -286,3 +286,30 @@ def test_marketing_draft_persists_only_indexed_media_and_rejects_unknown_paths(t
             )
             FacebookInboxPage.query.filter_by(page_id=page_id).delete(synchronize_session=False)
             db.session.commit()
+
+
+
+def test_daily_marketing_draft_claim_is_idempotent_and_requires_pages():
+    from app import MarketingDailyDraftRun
+
+    with app.app_context():
+        organization_id = default_organization_id()
+        local_date = app_module.date(2027, 1, 3)
+        first = app_module._create_daily_marketing_draft_for_org(
+            organization_id, local_date,
+        )
+        second = app_module._create_daily_marketing_draft_for_org(
+            organization_id, local_date,
+        )
+        assert first is False
+        assert second is False
+        run = MarketingDailyDraftRun.query.filter_by(
+            organization_id=organization_id, local_date=local_date,
+        ).one()
+        assert run.status == 'skipped'
+        assert run.draft_id is None
+        assert MarketingContentDraft.query.filter_by(
+            organization_id=organization_id,
+        ).count() == 0
+        db.session.delete(run)
+        db.session.commit()
