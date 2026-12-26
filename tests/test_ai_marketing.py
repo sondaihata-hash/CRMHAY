@@ -68,6 +68,23 @@ def test_ai_marketing_generation_creates_review_only_draft(monkeypatch):
 
         response = client.post(
             f'/marketing/drafts/{draft_id}/review',
+            data={
+                '_csrf_token': token,
+                'action': 'save',
+                'title': 'Tiêu đề đã biên tập',
+                'body': 'Nội dung đã được nhân viên duyệt sửa.',
+            },
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        with app.app_context():
+            draft = db.session.get(MarketingContentDraft, draft_id)
+            assert draft.status == 'pending_review'
+            assert draft.title == 'Tiêu đề đã biên tập'
+            assert draft.body == 'Nội dung đã được nhân viên duyệt sửa.'
+
+        response = client.post(
+            f'/marketing/drafts/{draft_id}/review',
             data={'_csrf_token': token, 'action': 'approve'},
             follow_redirects=True,
         )
