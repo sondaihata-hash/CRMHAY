@@ -46,6 +46,7 @@ import hashlib
 import logging
 import math
 import os
+from pathlib import Path
 import re
 import tempfile
 import unicodedata
