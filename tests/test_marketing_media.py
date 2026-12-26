@@ -62,3 +62,13 @@ def test_nested_folder_metadata_identifies_brand_sample_and_category(tmp_path):
     assert by_name["thi-cong.mp4"]["brand"] == "ROSAROCK"
     assert by_name["thi-cong.mp4"]["sample_code"] == "R26 036"
     assert by_name["thi-cong.mp4"]["category"] == "construction"
+
+
+def test_vietnamese_accents_are_normalized_for_folder_classification(tmp_path):
+    sample = tmp_path / "IHATA" / "IB24 303" / "Hình ảnh mẫu sơn"
+    sample.mkdir(parents=True)
+    (sample / "mau.png").write_bytes(b"image")
+    row = scan_media_roots([tmp_path])[0]
+    assert row["category"] == "product_sample"
+    assert row["brand"] == "IHATA"
+    assert row["sample_code"] == "IB24 303"
