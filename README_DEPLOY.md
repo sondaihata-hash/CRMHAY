@@ -28,6 +28,28 @@ bản sao lưu sau khi `/readyz` trả HTTP 200; nếu triển khai lỗi, scrip
 phục phiên bản trước. Cần đăng ký runner và cấu hình Startup một lần trước khi
 workflow có thể triển khai.
 
+### Kho Media cho AI Marketing trên Windows
+
+Để AI Marketing đọc tư liệu từ thư mục nội bộ, cấu hình biến môi trường trong
+tài khoản Windows chạy CRM (không ghi vào Git):
+
+```text
+CRM_MARKETING_MEDIA_ROOTS=E:\\HAY DÙNG
+```
+
+Bộ quét đi qua các thư mục con nhiều tầng, giữ nguyên cấu trúc gốc và chỉ lập
+chỉ mục metadata. Hệ thống nhận diện thương hiệu IHATA/ROSAROCK, mã mẫu có
+dạng IB24 302 hoặc R26 036 và nhóm tư liệu dựa trên tên thư mục/tệp như
+Hình ảnh, Video, Mẫu sơn, Thi công, Công trình, Catalogue, Quảng cáo.
+Đây là phân loại theo tên, không phân tích nội dung hình/video nên nhãn có thể
+cần Admin kiểm tra lại. Tệp gốc không bị sửa, di chuyển hay xóa.
+
+API quản trị đọc danh sách tại `/marketing/media/library`. Kết quả giới hạn
+500 tệp mỗi lượt, chỉ hỗ trợ ảnh JPG/PNG/WebP/GIF và video MP4/MOV/WebM/M4V;
+không trả đường dẫn tuyệt đối hoặc nội dung tệp. Cấu hình chỉ chấp nhận thư mục
+được khai báo bởi quản trị viên; không nhận đường dẫn do người dùng gửi qua
+request. Sau khi thêm biến môi trường, khởi động lại CRM để áp dụng.
+
 ### Cập nhật CRM Mobile
 
 API Mobile dùng bearer token theo tổ chức và chỉ cho phép Sales thao tác trên
