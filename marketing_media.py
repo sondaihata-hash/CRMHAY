@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from pathlib import Path
 
 ALLOWED_EXTENSIONS = {
@@ -35,7 +36,9 @@ def configured_media_roots(value: str | None = None) -> list[Path]:
 
 
 def _normalized(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
+    decomposed = unicodedata.normalize("NFKD", value.casefold())
+    without_marks = "".join(char for char in decomposed if not unicodedata.combining(char))
+    return re.sub(r"[^a-z0-9]+", " ", without_marks).strip()
 
 
 def classify_media(relative_path: str, media_type: str) -> dict:
