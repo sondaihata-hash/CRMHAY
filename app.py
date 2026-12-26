@@ -7874,7 +7874,7 @@ def ai_marketing_daily_settings():
     organization_id = active_organization_id()
     enabled = request.form.get('enabled') == '1'
     daily_time = (request.form.get('daily_time') or '09:00').strip()
-    if not re.fullmatch(r'(?:[01]\\d|2[0-3]):[0-5]\\d', daily_time):
+    if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', daily_time):
         flash('Giờ tạo bản nháp không hợp lệ.', 'warning')
         return redirect(url_for('ai_marketing'))
     settings = MarketingDailyDraftSettings.query.filter_by(
@@ -7886,6 +7886,7 @@ def ai_marketing_daily_settings():
     settings.enabled = enabled
     settings.daily_time = daily_time
     settings.updated_at = datetime.utcnow()
+    db.session.flush()
     record_audit(
         'marketing.daily_settings_updated', 'MarketingDailyDraftSettings',
         settings.id, {'enabled': enabled, 'daily_time': daily_time},
