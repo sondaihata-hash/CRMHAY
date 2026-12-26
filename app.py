@@ -340,6 +340,7 @@ class CreativeAgentJob(db.Model):
     reference_relative_path = db.Column(db.String(1000), nullable=True)
     status = db.Column(db.String(20), nullable=False, default='queued', index=True)
     result_path = db.Column(db.String(500), nullable=True)
+    video_path = db.Column(db.String(500), nullable=True)
     error_message = db.Column(db.String(500), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     started_at = db.Column(db.DateTime, nullable=True)
@@ -353,6 +354,7 @@ class MarketingDailyDraftSettings(db.Model):
     organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=False, unique=True, index=True)
     enabled = db.Column(db.Boolean, nullable=False, default=False)
     daily_time = db.Column(db.String(5), nullable=False, default='09:00')
+    auto_approve = db.Column(db.Boolean, nullable=False, default=False)
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
@@ -1088,6 +1090,25 @@ def ensure_creative_agent_job_columns(engine=None):
             connection.execute(text(
                 'ALTER TABLE creative_agent_job ADD COLUMN reference_relative_path VARCHAR(1000)'
             ))
+
+
+def ensure_marketing_automation_columns(engine=None):
+    """Add opt-in automatic approval and generated-video tracking fields."""
+    engine = engine or db.engine
+    tables = set(inspect(engine).get_table_names())
+    with engine.begin() as connection:
+        if 'marketing_daily_draft_settings' in tables:
+            columns = {column['name'] for column in inspect(engine).get_columns('marketing_daily_draft_settings')}
+            if 'auto_approve' not in columns:
+                connection.execute(text(
+                    'ALTER TABLE marketing_daily_draft_settings ADD COLUMN auto_approve BOOLEAN NOT NULL DEFAULT FALSE'
+                ))
+        if 'creative_agent_job' in tables:
+            columns = {column['name'] for column in inspect(engine).get_columns('creative_agent_job')}
+            if 'video_path' not in columns:
+                connection.execute(text(
+                    'ALTER TABLE creative_agent_job ADD COLUMN video_path VARCHAR(500)'
+                ))
 
 
 def ensure_sync_job_columns(engine=None):
@@ -3865,6 +3886,7 @@ def init_db():
         ensure_customer_columns()
         ensure_sync_job_columns()
         ensure_creative_agent_job_columns()
+        ensure_marketing_automation_columns()
         ensure_order_columns()
         ensure_order_payment_columns()
         ensure_reminder_columns()
@@ -8152,7 +8174,47 @@ def api_creative_agent_complete(job_id):
     job.result_path = str(Path('AI_GENERATED') / filename)
     job.finished_at = datetime.utcnow()
     db.session.commit()
-    return jsonify({'ok': True, 'status': job.status, 'relative_path': job.result_path})
+
+    # Build a short video automatically from the generated image plus
+    # same-brand images selected when the daily draft was created.
+    video_result = None
+    video_error = None
+    try:
+        draft = MarketingContentDraft.query.filter_by(
+            id=job.draft_id, organization_id=organization_id,
+        ).first()
+        manifest = json.loads(draft.media_manifest or '[]') if draft else []
+        roots = configured_media_roots()
+        selected = [
+            {'root_index': item.get('root_index'), 'relative_path': item.get('relative_path')}
+            for item in manifest
+            if item.get('media_type') == 'image'
+            and (item.get('brand') or '').upper() == job.brand.upper()
+        ]
+        generated_index = next((
+            item for item in scan_media_roots(roots, limit=1000)
+            if item.get('relative_path') == job.result_path
+            and item.get('media_type') == 'image'
+        ), None)
+        if generated_index:
+            selected.append({
+                'root_index': generated_index['root_index'],
+                'relative_path': generated_index['relative_path'],
+            })
+        if selected:
+            video_result = build_slideshow(
+                selected[:8], roots, aspect='square',
+                seconds_per_scene=3.5, transition=0.5,
+            )
+            job.video_path = video_result['relative_path']
+            db.session.commit()
+    except Exception as error:
+        video_error = str(error)[:300]
+        logger.exception('Automatic marketing video build failed for Agent job %s.', job.id)
+    return jsonify({
+        'ok': True, 'status': job.status, 'relative_path': job.result_path,
+        'video_path': job.video_path, 'video_error': video_error,
+    })
 
 
 @app.route('/marketing/creative/agent/jobs/<job_id>/preview', methods=['GET'])
@@ -8409,6 +8471,7 @@ def ai_marketing():
 def ai_marketing_daily_settings():
     organization_id = active_organization_id()
     enabled = request.form.get('enabled') == '1'
+    auto_approve = request.form.get('auto_approve') == '1'
     daily_time = (request.form.get('daily_time') or '09:00').strip()
     if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', daily_time):
         flash('Giờ tạo bản nháp không hợp lệ.', 'warning')
@@ -8420,6 +8483,7 @@ def ai_marketing_daily_settings():
         settings = MarketingDailyDraftSettings(organization_id=organization_id)
         db.session.add(settings)
     settings.enabled = enabled
+    settings.auto_approve = auto_approve
     settings.daily_time = daily_time
     settings.updated_at = datetime.utcnow()
     db.session.flush()
@@ -10127,19 +10191,50 @@ def _create_daily_marketing_draft_for_org(organization_id, local_date=None):
         # The Windows Agent remains opt-in through its own bearer token and
         # human approval is still required before publication.
         auto_brand = 'IHATA' if local_date.toordinal() % 2 == 0 else 'ROSAROCK'
+        media_roots = configured_media_roots()
+        media_items = scan_media_roots(media_roots, limit=500) if media_roots else []
+        matching_images = [
+            item for item in media_items
+            if item.get('media_type') == 'image'
+            and (item.get('brand') or '').upper() == auto_brand
+        ]
+        # Prefer product samples and construction photos, never cross-brand assets.
+        matching_images.sort(key=lambda item: (
+            0 if item.get('category') == 'product_sample' else 1,
+            item.get('relative_path', '').lower(),
+        ))
+        selected_manifest = [
+            {key: item.get(key) for key in (
+                'name', 'relative_path', 'root_index', 'media_type',
+                'brand', 'sample_code', 'category',
+            )}
+            for item in matching_images[:3]
+        ]
+        draft.media_manifest = json.dumps(selected_manifest, ensure_ascii=False)
+        auto_approved = bool(
+            MarketingDailyDraftSettings.query.filter_by(
+                organization_id=organization_id,
+            ).with_entities(MarketingDailyDraftSettings.auto_approve).scalar()
+        )
+        if auto_approved:
+            draft.status = 'approved'
+            draft.reviewed_at = datetime.utcnow()
         creative_job = CreativeAgentJob(
             organization_id=organization_id,
             draft_id=draft.id,
             brand=auto_brand,
             size=512,
             steps=20,
+            reference_root_index=(selected_manifest[0].get('root_index') if selected_manifest else None),
+            reference_relative_path=(selected_manifest[0].get('relative_path') if selected_manifest else None),
             status='queued',
         )
         db.session.add(creative_job)
         run.status = 'created'
         run.message = (
             'Đã tạo bản nháp chờ duyệt và tự xếp 1 tác vụ tạo ảnh '
-            f'{auto_brand} vào hàng đợi Windows Agent.'
+            f'{auto_brand} vào hàng đợi Windows Agent; đã tự chọn {len(selected_manifest)} ảnh thư viện.'
+            + (' Bản nháp được tự duyệt.' if auto_approved else ' Bản nháp chờ duyệt thủ công.')
         )
         run.draft_id = draft.id
         run.finished_at = datetime.utcnow()
