@@ -7904,8 +7904,8 @@ def ai_marketing_creative_auto():
         width, steps = int(payload.get('size') or 512), int(payload.get('steps') or 20)
     except (TypeError, ValueError):
         return jsonify({'ok': False, 'message': 'Thông số ảnh không hợp lệ.'}), 400
-    if not topic or len(topic) > 1000:
-        return jsonify({'ok': False, 'message': 'Chủ đề không hợp lệ hoặc vượt 1.000 ký tự.'}), 400
+    if not topic or len(topic) > 4000:
+        return jsonify({'ok': False, 'message': 'Chủ đề không hợp lệ hoặc vượt 4.000 ký tự.'}), 400
     if brand not in {'IHATA', 'ROSAROCK'} or width not in {512, 640} or steps not in {15, 20, 25}:
         return jsonify({'ok': False, 'message': 'Thương hiệu hoặc thông số không hợp lệ.'}), 400
     try:
