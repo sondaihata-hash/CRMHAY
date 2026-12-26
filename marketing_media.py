@@ -1,0 +1,79 @@
+"""Read-only index for administrator-configured local marketing media folders."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+ALLOWED_EXTENSIONS = {
+    ".jpg", ".jpeg", ".png", ".webp", ".gif",
+    ".mp4", ".mov", ".webm", ".m4v",
+}
+MAX_FILES = 500
+
+
+def configured_media_roots(value: str | None = None) -> list[Path]:
+    """Resolve only explicitly configured roots; never accept paths from requests."""
+    raw = os.environ.get("CRM_MARKETING_MEDIA_ROOTS", "") if value is None else value
+    roots = []
+    for item in raw.split(os.pathsep):
+        item = item.strip()
+        if not item:
+            continue
+        path = Path(item).expanduser()
+        try:
+            resolved = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if resolved.is_dir():
+            roots.append(resolved)
+    return roots
+
+
+def scan_media_roots(roots: list[Path], limit: int = MAX_FILES) -> list[dict]:
+    """Return safe metadata only. Never modify, copy, or expose absolute paths."""
+    results: list[dict] = []
+    bounded_limit = max(1, min(int(limit), MAX_FILES))
+    for root in roots:
+        try:
+            safe_root = root.resolve(strict=True)
+            if not safe_root.is_dir():
+                continue
+            for current, dirs, files in os.walk(safe_root, followlinks=False):
+                current_path = Path(current)
+                # Do not traverse symlinked directories.
+                dirs[:] = sorted(
+                    name for name in dirs
+                    if not (current_path / name).is_symlink()
+                )
+                for name in sorted(files):
+                    candidate = current_path / name
+                    if candidate.suffix.lower() not in ALLOWED_EXTENSIONS:
+                        continue
+                    try:
+                        if candidate.is_symlink():
+                            continue
+                        resolved = candidate.resolve(strict=True)
+                        resolved.relative_to(safe_root)
+                        if not resolved.is_file():
+                            continue
+                        stat = resolved.stat()
+                        if stat.st_size <= 0:
+                            continue
+                    except (OSError, RuntimeError, ValueError):
+                        continue
+                    relative = resolved.relative_to(safe_root).as_posix()
+                    results.append({
+                        "name": resolved.name,
+                        "relative_path": relative,
+                        "extension": resolved.suffix.lower(),
+                        "media_type": "image" if resolved.suffix.lower() in {
+                            ".jpg", ".jpeg", ".png", ".webp", ".gif"
+                        } else "video",
+                        "size_bytes": stat.st_size,
+                        "modified_at": int(stat.st_mtime),
+                    })
+                    if len(results) >= bounded_limit:
+                        return results
+        except (OSError, RuntimeError):
+            continue
+    return results
