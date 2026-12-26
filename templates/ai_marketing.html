@@ -25,7 +25,8 @@
     <span class="badge text-bg-light align-self-start">Media: Hybrid · chọn tư liệu trước khi tạo bài</span>
   </div>
   <form method="post" action="{{ url_for('ai_marketing_generate') }}" class="mt-3">
-    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">\n    <input type="hidden" name="selected_media" id="selected-marketing-media" value="[]">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="selected_media" id="selected-marketing-media" value="[]">
     <div class="mb-3">
       <label class="form-label fw-semibold" for="marketing-topic">Chủ đề hoặc mục tiêu bài đăng</label>
       <textarea class="form-control" id="marketing-topic" name="topic" rows="3" maxlength="500" required placeholder="Ví dụ: Giới thiệu ưu điểm thẩm mỹ của sơn đá tự nhiên IHATA cho mặt tiền biệt thự."></textarea>
