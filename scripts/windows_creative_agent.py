@@ -25,7 +25,8 @@ OUTPUT_DIR = Path(os.environ.get("CRM_AGENT_OUTPUT_DIR", "AI_GENERATED")).expand
 HTTP_TIMEOUT = 30
 
 
-def request_json(url, payload=None, bearer=False, timeout=HTTP_TIMEOUT):
+def request_json(url, payload=None, bearer=False, timeout=HTTP_TIMEOUT,
+                 max_response_bytes=2 * 1024 * 1024):
     data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = {"Accept": "application/json"}
     if data is not None:
@@ -35,7 +36,10 @@ def request_json(url, payload=None, bearer=False, timeout=HTTP_TIMEOUT):
     req = urllib.request.Request(url, data=data, headers=headers,
                                  method="GET" if data is None else "POST")
     with urllib.request.urlopen(req, timeout=timeout) as response:
-        return json.loads(response.read(2 * 1024 * 1024).decode("utf-8"))
+        raw = response.read(max_response_bytes + 1)
+    if len(raw) > max_response_bytes:
+        raise ValueError("Phản hồi từ CRM vượt giới hạn kích thước cho phép.")
+    return json.loads(raw.decode("utf-8"))
 
 
 def ollama_prompt(job):
@@ -164,6 +168,8 @@ def run_job(job):
             reference_data = request_json(
                 CRM_URL + "/api/creative-agent/jobs/" + job_id + "/reference",
                 bearer=True, timeout=60,
+                # Ảnh tham chiếu tối đa 10 MB được mã hóa base64 (~13,4 MB).
+                max_response_bytes=15 * 1024 * 1024,
             )
             reference_bytes = base64.b64decode(reference_data["image_base64"], validate=True)
             reference = upload_reference_to_comfy(reference_bytes, reference_data.get("filename", "reference.png"))
