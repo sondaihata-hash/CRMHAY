@@ -60,7 +60,7 @@ import time
 import threading
 import uuid
 from marketing_media import configured_media_roots, scan_media_roots
-from creative_engine import get_status as get_creative_engine_status, get_history as get_creative_job_history, submit_workflow as submit_creative_workflow
+from creative_engine import get_status as get_creative_engine_status, get_history as get_creative_job_history, submit_workflow as submit_creative_workflow, list_outputs as list_creative_outputs, save_output_to_media_root
 
 MAX_VND_AMOUNT = Decimal('9007199254740991')
 
@@ -7810,7 +7810,35 @@ def ai_marketing_creative_history():
         return jsonify({'ok': False, 'message': str(error)}), 400
     except RuntimeError as error:
         return jsonify({'ok': False, 'message': str(error)}), 503
-    return jsonify({'ok': True, 'prompt_id': prompt_id, 'history': history})
+    return jsonify({'ok': True, 'prompt_id': prompt_id, 'history': history, 'outputs': list_creative_outputs(prompt_id)})
+
+
+@app.route('/marketing/creative/import', methods=['POST'])
+@admin_required
+def ai_marketing_creative_import():
+    prompt_id = (request.form.get('prompt_id') or '').strip()
+    raw_output = request.form.get('output_json') or ''
+    try:
+        output = json.loads(raw_output)
+        saved = save_output_to_media_root(
+            prompt_id, output, configured_media_roots(),
+        )
+    except (TypeError, ValueError, json.JSONDecodeError, RuntimeError, OSError) as error:
+        flash(f'Chưa nhập được media vào thư viện: {error}', 'warning')
+        return redirect(url_for('ai_marketing'))
+    record_audit(
+        'marketing.creative_output_imported', 'MarketingMedia', None,
+        {'prompt_id': prompt_id, 'relative_path': saved['relative_path'],
+         'size_bytes': saved['size_bytes']},
+        organization_id=active_organization_id(),
+    )
+    db.session.commit()
+    flash(
+        f"Đã lưu {saved['relative_path']} vào thư viện media. "
+        'Tệp vẫn cần được kiểm tra trước khi đưa vào bài đăng.',
+        'success',
+    )
+    return redirect(url_for('ai_marketing'))
 
 
 @app.route('/marketing/creative/generate', methods=['POST'])
