@@ -76,6 +76,111 @@
 })();
 </script>
 
+<section class="panel p-3 p-md-4 mb-4" id="marketing-media-library">
+  <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+    <div>
+      <p class="kpi-label mb-2">MEDIA HYBRID · THƯ VIỆN TƯ LIỆU</p>
+      <h2 class="section-title">Kho ảnh và video</h2>
+      <p class="text-secondary mt-2">Tìm tư liệu theo thương hiệu, mã mẫu sơn hoặc loại nội dung. Tệp gốc chỉ được đọc.</p>
+    </div>
+    <button class="btn btn-outline-primary btn-sm" type="button" id="marketing-media-refresh">Quét lại thư mục</button>
+  </div>
+  <div class="row g-2 mt-2">
+    <div class="col-md-4"><label class="form-label small" for="media-search">Tìm tên tệp / thư mục</label><input class="form-control" id="media-search" placeholder="Ví dụ: mặt tiền, thi công..."></div>
+    <div class="col-md-2"><label class="form-label small" for="media-brand">Thương hiệu</label><select class="form-select" id="media-brand"><option value="">Tất cả</option><option>IHATA</option><option>ROSAROCK</option></select></div>
+    <div class="col-md-2"><label class="form-label small" for="media-sample">Mã mẫu</label><input class="form-control" id="media-sample" placeholder="IB24 302"></div>
+    <div class="col-md-2"><label class="form-label small" for="media-type">Định dạng</label><select class="form-select" id="media-type"><option value="">Tất cả</option><option value="image">Hình ảnh</option><option value="video">Video</option></select></div>
+    <div class="col-md-2"><label class="form-label small" for="media-category">Nhóm tư liệu</label><select class="form-select" id="media-category"><option value="">Tất cả</option><option value="product_sample">Mẫu sơn</option><option value="construction">Thi công</option><option value="project">Công trình</option><option value="catalogue">Catalogue</option><option value="advertising">Quảng cáo</option><option value="image">Hình ảnh khác</option><option value="video">Video khác</option></select></div>
+  </div>
+  <div class="small text-secondary mt-3" id="marketing-media-status" role="status">Đang tải danh sách tư liệu…</div>
+  <div class="row g-3 mt-1" id="marketing-media-results"></div>
+</section>
+<script>
+(() => {
+  const root = document.getElementById("marketing-media-library");
+  if (!root) return;
+  const status = document.getElementById("marketing-media-status");
+  const results = document.getElementById("marketing-media-results");
+  const filters = {
+    search: document.getElementById("media-search"),
+    brand: document.getElementById("media-brand"),
+    sample: document.getElementById("media-sample"),
+    type: document.getElementById("media-type"),
+    category: document.getElementById("media-category")
+  };
+  let items = [];
+  const norm = value => String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const make = (tag, cls, text) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  };
+  const previewUrl = item => "/marketing/media/preview?root=" + encodeURIComponent(item.root_index) + "&path=" + encodeURIComponent(item.relative_path);
+  const render = () => {
+    const q = norm(filters.search.value);
+    const brand = filters.brand.value;
+    const sample = norm(filters.sample.value);
+    const type = filters.type.value;
+    const category = filters.category.value;
+    const filtered = items.filter(item =>
+      (!q || norm(item.name + " " + item.relative_path).includes(q)) &&
+      (!brand || item.brand === brand) &&
+      (!sample || norm(item.sample_code).includes(sample)) &&
+      (!type || item.media_type === type) &&
+      (!category || item.category === category)
+    );
+    results.replaceChildren();
+    status.textContent = "Hiển thị " + filtered.length + "/" + items.length + " tư liệu (tối đa 500 tệp mỗi lượt quét).";
+    filtered.forEach(item => {
+      const col = make("div", "col-12 col-sm-6 col-lg-4 col-xl-3");
+      const card = make("article", "border rounded p-2 h-100");
+      const url = previewUrl(item);
+      let media;
+      if (item.media_type === "image") {
+        media = make("img", "w-100 rounded");
+        media.src = url;
+        media.alt = item.name;
+        media.loading = "lazy";
+        media.style.aspectRatio = "4 / 3";
+        media.style.objectFit = "contain";
+      } else {
+        media = make("video", "w-100 rounded");
+        media.src = url;
+        media.controls = true;
+        media.preload = "metadata";
+        media.style.aspectRatio = "4 / 3";
+      }
+      const name = make("div", "fw-semibold small mt-2", item.name);
+      const labels = [item.brand, item.sample_code, item.category, item.extension].filter(Boolean).join(" · ");
+      const meta = make("div", "small text-secondary mt-1", labels);
+      const path = make("div", "small text-secondary mt-1 text-break", item.folder_path || "Thư mục gốc");
+      card.append(media, name, meta, path);
+      col.append(card);
+      results.append(col);
+    });
+    if (!filtered.length) results.append(make("div", "col-12 text-secondary py-3", "Không tìm thấy tư liệu phù hợp."));
+  };
+  const load = async () => {
+    status.textContent = "Đang quét thư mục media…";
+    try {
+      const response = await fetch("/marketing/media/library", {credentials: "same-origin", headers: {"Accept": "application/json"}});
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const data = await response.json();
+      items = Array.isArray(data.items) ? data.items : [];
+      status.textContent = data.configured ? "Đã kết nối thư mục media." : "Chưa cấu hình thư mục media trên máy chủ.";
+      render();
+    } catch (error) {
+      status.textContent = "Không tải được thư viện media. Vui lòng kiểm tra cấu hình hoặc đăng nhập lại.";
+      results.replaceChildren();
+    }
+  };
+  Object.values(filters).forEach(input => input.addEventListener("input", render));
+  document.getElementById("marketing-media-refresh").addEventListener("click", load);
+  load();
+})();
+</script>
+
 <section class="panel p-3 p-md-4">
   <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
     <div>
