@@ -454,3 +454,18 @@ tách theo `organization_id`; `db.create_all()` tạo bảng mới mà không th
 các bảng khách hàng, đơn hàng, Messenger hay dữ liệu hiện có. Các giai đoạn tiếp
 theo sẽ bổ sung kho Media hybrid trên Windows, nghiên cứu thị trường có nguồn,
 lịch tạo nội dung hằng ngày và xuất bản Facebook sau bước duyệt.
+
+
+### Thư mục Media trên Windows
+
+Thư mục nguồn Media do người vận hành chỉ định cho máy CRMHAY:
+
+`E:\\HAY DÙNG`
+
+Thêm dòng sau vào file môi trường của CRM trên máy Windows:
+
+```ini
+CRM_MARKETING_MEDIA_ROOTS=E:\\HAY DÙNG
+```
+
+Giữ nguyên dấu cách trong đường dẫn và khởi động lại CRM sau khi cấu hình. API quản trị `/marketing/media/library` chỉ liệt kê metadata ảnh/video, không cung cấp đường dẫn tuyệt đối hoặc sửa đổi tệp gốc. Nếu thư mục chưa tồn tại hoặc tài khoản chạy CRM không có quyền đọc, danh sách sẽ rỗng. Việc cấu hình trên máy Windows chỉ được thực hiện trong bước deploy có quyền truy cập máy đó.
