@@ -325,6 +325,22 @@ class MarketingContentDraft(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
+class MarketingDailyDraftRun(db.Model):
+    """One idempotent daily AI draft attempt per organization and Vietnam date."""
+    __tablename__ = 'marketing_daily_draft_run'
+    __table_args__ = (
+        db.UniqueConstraint('organization_id', 'local_date', name='uq_marketing_daily_run_org_date'),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=False, index=True)
+    local_date = db.Column(db.Date, nullable=False)
+    status = db.Column(db.String(20), nullable=False, default='running', index=True)
+    message = db.Column(db.String(500), nullable=True)
+    draft_id = db.Column(db.Integer, db.ForeignKey('marketing_content_draft.id'), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    finished_at = db.Column(db.DateTime, nullable=True)
+
+
 class CustomerRegionScanCursor(db.Model):
     __tablename__ = 'customer_region_scan_cursor'
     __table_args__ = (
@@ -9446,6 +9462,119 @@ def _local_facebook_scheduler_loop():
         time.sleep(min(inbox_interval, delay_to_full_sync))
 
 
+_marketing_daily_scheduler_lock = threading.Lock()
+_marketing_daily_scheduler_started = False
+
+
+def _create_daily_marketing_draft_for_org(organization_id, local_date=None):
+    """Create at most one review-only draft per org/Vietnam date across workers."""
+    from sqlalchemy.exc import IntegrityError
+
+    local_date = local_date or (datetime.utcnow() + VIETNAM_UTC_OFFSET).date()
+    run = MarketingDailyDraftRun(
+        organization_id=organization_id, local_date=local_date,
+        status='running', message='Đang tạo bản nháp bằng Ollama cục bộ.',
+    )
+    db.session.add(run)
+    try:
+        # The unique DB constraint is the cross-process idempotency lock.
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return False
+
+    try:
+        pages = FacebookInboxPage.query.filter_by(
+            organization_id=organization_id,
+        ).order_by(FacebookInboxPage.page_name).limit(7).all()
+        if not pages:
+            run.status = 'skipped'
+            run.message = 'Chưa có Fanpage kết nối; không tạo bản nháp.'
+            run.finished_at = datetime.utcnow()
+            db.session.commit()
+            return False
+
+        topic = (
+            'Tạo nội dung hữu ích giới thiệu sơn đá tự nhiên và ứng dụng trang trí '
+            'cho khách hàng IHATA/Rosarock. Ngày nội dung: '
+            + local_date.strftime('%d/%m/%Y')
+            + '. Chỉ dùng thông tin đã xác thực; không tự nêu giá, khuyến mãi, '
+            'bảo hành, thông số hoặc công trình cụ thể.'
+        )
+        title, body = generate_marketing_copy_with_local_ai(
+            topic, [page.page_name for page in pages],
+        )
+        draft = MarketingContentDraft(
+            organization_id=organization_id,
+            title=title, topic=topic, body=body,
+            target_page_ids=json.dumps([page.page_id for page in pages]),
+            media_mode='hybrid', media_manifest='[]',
+            status='pending_review',
+        )
+        db.session.add(draft)
+        db.session.flush()
+        run.status = 'created'
+        run.message = 'Đã tạo bản nháp; đang chờ quản trị viên duyệt.'
+        run.draft_id = draft.id
+        run.finished_at = datetime.utcnow()
+        record_audit(
+            'marketing.daily_draft_generated', 'MarketingContentDraft', draft.id,
+            details={'local_date': local_date.isoformat(), 'target_page_count': len(pages)},
+            organization_id=organization_id,
+        )
+        db.session.commit()
+        return True
+    except Exception as error:
+        db.session.rollback()
+        failed = MarketingDailyDraftRun.query.filter_by(
+            organization_id=organization_id, local_date=local_date,
+        ).first()
+        if failed:
+            failed.status = 'error'
+            failed.message = str(error)[:500]
+            failed.finished_at = datetime.utcnow()
+            db.session.commit()
+        logger.exception('Daily marketing draft generation failed for organization %s.', organization_id)
+        return False
+
+
+def _local_marketing_daily_scheduler_loop():
+    """Opt-in daily draft scheduler; runs once after 09:00 Vietnam time."""
+    while True:
+        try:
+            now_local = datetime.utcnow() + VIETNAM_UTC_OFFSET
+            if now_local.hour >= 9:
+                with app.app_context():
+                    organization_ids = [
+                        row[0] for row in db.session.query(
+                            FacebookInboxPage.organization_id,
+                        ).distinct().all()
+                    ]
+                    for organization_id in organization_ids:
+                        _create_daily_marketing_draft_for_org(
+                            organization_id, now_local.date(),
+                        )
+        except Exception:
+            logger.exception('Daily marketing scheduler iteration failed.')
+        time.sleep(60)
+
+
+def start_local_marketing_daily_scheduler():
+    global _marketing_daily_scheduler_started
+    if os.environ.get('CRM_ENABLE_MARKETING_DAILY_SCHEDULER') != '1':
+        return
+    with _marketing_daily_scheduler_lock:
+        if _marketing_daily_scheduler_started:
+            return
+        worker = threading.Thread(
+            target=_local_marketing_daily_scheduler_loop,
+            name='marketing-daily-draft-scheduler',
+            daemon=True,
+        )
+        worker.start()
+        _marketing_daily_scheduler_started = True
+
+
 def start_local_facebook_scheduler():
     global _local_facebook_scheduler_started
     if celery is not None or os.environ.get('CRM_ENABLE_LOCAL_FACEBOOK_SCHEDULER') != '1':
@@ -10787,3 +10916,4 @@ if __name__ == '__main__':
 else:
     init_db()
     start_local_facebook_scheduler()
+    start_local_marketing_daily_scheduler()
