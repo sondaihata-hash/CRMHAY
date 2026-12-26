@@ -7775,8 +7775,12 @@ def ai_marketing_media_library():
     return jsonify({
         'items': items,
         'count': len(items),
-        'limit': 500,
+        'indexed_count': len(items),
+        'root_count': len(roots),
         'configured': bool(roots),
+        'root_available': bool(roots),
+        'limit': 500,
+        'limit_reached': len(items) >= 500,
         'read_only': True,
     })
 

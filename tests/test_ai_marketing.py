@@ -202,6 +202,10 @@ def test_marketing_media_library_and_preview_are_admin_only(tmp_path, monkeypatc
     payload = response.get_json()
     assert payload["configured"] is True
     assert payload["count"] == 1
+    assert payload["indexed_count"] == 1
+    assert payload["root_count"] == 1
+    assert payload["root_available"] is True
+    assert payload["limit_reached"] is False
     item = payload["items"][0]
     assert item["brand"] == "IHATA"
     assert item["sample_code"] == "IB24 302"
