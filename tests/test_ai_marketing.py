@@ -376,3 +376,67 @@ def test_daily_marketing_topic_rotates_by_weekday_without_unverified_claims():
     assert 'Cảm hứng kiến trúc mặt tiền' in app_module._daily_marketing_topic_for_date(tuesday)
     assert 'không tự nêu giá, khuyến mãi' in monday_topic
     assert 'không tự tạo chứng nhận' not in monday_topic
+
+
+
+def test_daily_marketing_draft_automatically_queues_creative_agent_job(monkeypatch):
+    page_id = f'DAILY_AGENT_PAGE_{uuid.uuid4().hex}'
+    with app.app_context():
+        organization_id = default_organization_id()
+        db.session.add(FacebookInboxPage(
+            organization_id=organization_id,
+            page_id=page_id,
+            page_name='IHATA Daily Agent Test',
+        ))
+        db.session.commit()
+
+    monkeypatch.setattr(
+        app_module,
+        'generate_marketing_copy_with_local_ai',
+        lambda topic, page_names: (
+            'Bài marketing tự động',
+            'Nội dung bản nháp chờ duyệt.',
+        ),
+    )
+    try:
+        from datetime import date
+        created = app_module._create_daily_marketing_draft_for_org(
+            organization_id, date(2027, 1, 4),
+        )
+        assert created is True
+        with app.app_context():
+            draft = MarketingContentDraft.query.filter_by(
+                organization_id=organization_id,
+                title='Bài marketing tự động',
+            ).first()
+            assert draft is not None
+            job = app_module.CreativeAgentJob.query.filter_by(
+                organization_id=organization_id,
+                draft_id=draft.id,
+            ).one()
+            assert job.status == 'queued'
+            assert job.brand in {'IHATA', 'ROSAROCK'}
+            assert job.size == 512
+            assert job.steps == 20
+            assert draft.status == 'pending_review'
+    finally:
+        with app.app_context():
+            job_ids = [
+                row.id for row in app_module.CreativeAgentJob.query.filter_by(
+                    organization_id=organization_id,
+                ).all()
+            ]
+            app_module.CreativeAgentJob.query.filter(
+                app_module.CreativeAgentJob.id.in_(job_ids),
+            ).delete(synchronize_session=False)
+            MarketingContentDraft.query.filter_by(
+                organization_id=organization_id,
+                title='Bài marketing tự động',
+            ).delete(synchronize_session=False)
+            FacebookInboxPage.query.filter_by(page_id=page_id).delete(
+                synchronize_session=False,
+            )
+            app_module.MarketingDailyDraftRun.query.filter_by(
+                organization_id=organization_id,
+            ).delete(synchronize_session=False)
+            db.session.commit()
