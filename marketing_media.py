@@ -20,6 +20,8 @@ SAMPLE_CODE_RE = re.compile(
 def configured_media_roots(value: str | None = None) -> list[Path]:
     """Resolve only explicitly configured roots; never accept paths from requests."""
     raw = os.environ.get("CRM_MARKETING_MEDIA_ROOTS", "") if value is None else value
+    if value is None and not raw and os.name == "nt":
+        raw = "E:\\HAY DÙNG"
     roots = []
     for item in raw.split(os.pathsep):
         item = item.strip()
@@ -86,7 +88,7 @@ def scan_media_roots(roots: list[Path], limit: int = MAX_FILES) -> list[dict]:
     """Return safe metadata only. Never modify, copy, or expose absolute paths."""
     results: list[dict] = []
     bounded_limit = max(1, min(int(limit), MAX_FILES))
-    for root in roots:
+    for root_index, root in enumerate(roots):
         try:
             safe_root = root.resolve(strict=True)
             if not safe_root.is_dir():
@@ -125,6 +127,7 @@ def scan_media_roots(roots: list[Path], limit: int = MAX_FILES) -> list[dict]:
                         **classify_media(relative, media_type),
                         "size_bytes": stat.st_size,
                         "modified_at": int(stat.st_mtime),
+                        "root_index": root_index,
                     })
                     if len(results) >= bounded_limit:
                         return results

@@ -5,7 +5,7 @@ import importlib.util
 import pkgutil
 import secrets
 import werkzeug
-from flask import Flask, abort, g, has_app_context, render_template, request, redirect, url_for, flash, Response, send_file, session
+from flask import Flask, abort, g, has_app_context, render_template, request, redirect, url_for, flash, Response, send_file, session, jsonify
 from flask_sqlalchemy import SQLAlchemy
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from datetime import date, datetime, timedelta, timezone
@@ -44,8 +44,10 @@ import io
 import json
 import hashlib
 import logging
+import mimetypes
 import math
 import os
+from pathlib import Path
 import re
 import tempfile
 import unicodedata
@@ -7771,6 +7773,43 @@ def ai_marketing_media_library():
         'configured': bool(roots),
         'read_only': True,
     })
+
+
+@app.route('/marketing/media/preview')
+@admin_required
+def ai_marketing_media_preview():
+    """Serve only files present in the current safe media index."""
+    roots = configured_media_roots()
+    try:
+        root_index = int(request.args.get('root', '-1'))
+    except (TypeError, ValueError):
+        abort(404)
+    relative_path = (request.args.get('path') or '').strip()
+    if root_index < 0 or root_index >= len(roots) or not relative_path:
+        abort(404)
+    item = next((
+        entry for entry in scan_media_roots(roots)
+        if entry.get('root_index') == root_index
+        and entry.get('relative_path') == relative_path
+    ), None)
+    if not item:
+        abort(404)
+    root = roots[root_index]
+    candidate = root / Path(relative_path)
+    try:
+        resolved = candidate.resolve(strict=True)
+        resolved.relative_to(root.resolve(strict=True))
+        if candidate.is_symlink() or not resolved.is_file():
+            abort(404)
+    except (OSError, RuntimeError, ValueError):
+        abort(404)
+    return send_file(
+        resolved,
+        mimetype=mimetypes.guess_type(resolved.name)[0] or 'application/octet-stream',
+        as_attachment=False,
+        conditional=True,
+        max_age=300,
+    )
 
 
 @app.route('/marketing')

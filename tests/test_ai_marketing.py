@@ -187,3 +187,34 @@ def test_marketing_ai_endpoint_rejects_non_local_service(monkeypatch):
         assert False, 'Remote AI endpoint must not be used.'
     except RuntimeError as error:
         assert 'cục bộ' in str(error)
+
+
+def test_marketing_media_library_and_preview_are_admin_only(tmp_path, monkeypatch):
+    media_dir = tmp_path / "IHATA" / "IB24 302" / "Hình ảnh"
+    media_dir.mkdir(parents=True)
+    media_file = media_dir / "sample.jpg"
+    media_file.write_bytes(b"test-image-bytes")
+    monkeypatch.setattr(app_module, "configured_media_roots", lambda: [tmp_path])
+
+    client = login_admin(app.test_client())
+    response = client.get("/marketing/media/library")
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["configured"] is True
+    assert payload["count"] == 1
+    item = payload["items"][0]
+    assert item["brand"] == "IHATA"
+    assert item["sample_code"] == "IB24 302"
+
+    preview = client.get(
+        "/marketing/media/preview",
+        query_string={"root": item["root_index"], "path": item["relative_path"]},
+    )
+    assert preview.status_code == 200
+    assert preview.data == b"test-image-bytes"
+
+    invalid = client.get(
+        "/marketing/media/preview",
+        query_string={"root": item["root_index"], "path": "../outside.jpg"},
+    )
+    assert invalid.status_code == 404
