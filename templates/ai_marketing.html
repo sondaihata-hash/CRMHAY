@@ -271,6 +271,73 @@
   </div>
 </section>
 
+<section class="panel p-3 p-md-4 mb-4" id="marketing-creative-engine">
+  <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+    <div>
+      <p class="kpi-label mb-2">AI CREATIVE ENGINE · 0 USD API</p>
+      <h2 class="section-title">Tạo ảnh và video bằng ComfyUI local</h2>
+      <p class="text-secondary mt-2 mb-0">CRM gửi workflow đến ComfyUI chạy trên cùng máy. Không gọi fal.ai, Runway hoặc dịch vụ trả phí.</p>
+    </div>
+    <span class="badge text-bg-success">Local · Không phí API</span>
+  </div>
+  <div class="alert alert-info mt-3 mb-3" role="note">
+    Cần cài và chạy ComfyUI tại <code>http://127.0.0.1:8188</code>. Trong ComfyUI, xuất workflow bằng chế độ <strong>Save (API Format)</strong>, sau đó dán JSON vào đây. Workflow phải có chuỗi <code>{{PROMPT}}</code> trong ô positive prompt. Chỉ dùng workflow/node đáng tin cậy.
+  </div>
+  <div class="d-flex align-items-center gap-2 mb-3">
+    <span class="small fw-semibold">Kết nối ComfyUI:</span>
+    <span class="small text-secondary" id="creative-engine-status">Đang kiểm tra…</span>
+    <button class="btn btn-outline-secondary btn-sm ms-auto" type="button" id="creative-engine-refresh">Kiểm tra lại</button>
+  </div>
+  <form method="post" action="{{ url_for('ai_marketing_creative_generate') }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <div class="row g-3">
+      <div class="col-md-3">
+        <label class="form-label fw-semibold" for="creative-kind">Loại đầu ra</label>
+        <select class="form-select" id="creative-kind" name="media_kind">
+          <option value="image">Tạo hình ảnh</option>
+          <option value="video">Tạo video</option>
+        </select>
+      </div>
+      <div class="col-md-9">
+        <label class="form-label fw-semibold" for="creative-prompt">Prompt marketing</label>
+        <textarea class="form-control" id="creative-prompt" name="prompt" rows="2" maxlength="4000" required placeholder="Ví dụ: Ảnh kiến trúc biệt thự hiện đại, ánh sáng ban ngày, bề mặt tường sơn đá tự nhiên…"></textarea>
+      </div>
+      <div class="col-12">
+        <label class="form-label fw-semibold" for="creative-workflow">ComfyUI workflow (API JSON)</label>
+        <textarea class="form-control font-monospace" id="creative-workflow" name="workflow_json" rows="7" maxlength="2097152" required placeholder="Dán JSON đã xuất bằng Save (API Format) từ ComfyUI…"></textarea>
+        <div class="form-text">Workflow được gửi trực tiếp đến ComfyUI local. CRM không tự tải model hoặc tự cài node tùy chỉnh.</div>
+      </div>
+      <div class="col-12 d-grid d-md-flex justify-content-md-end">
+        <button class="btn btn-primary" type="submit">Gửi tác vụ tạo media</button>
+      </div>
+    </div>
+  </form>
+  <p class="small text-secondary mt-3 mb-0">An toàn xuất bản: tác vụ chỉ tạo tệp trong ComfyUI. Không tự gắn vào bài đăng, không tự đăng Facebook/TikTok. Nhân viên vẫn phải kiểm tra và duyệt thủ công.</p>
+</section>
+<script>
+(() => {
+  const status = document.getElementById("creative-engine-status");
+  const button = document.getElementById("creative-engine-refresh");
+  if (!status || !button) return;
+  const check = async () => {
+    status.textContent = "Đang kiểm tra kết nối local…";
+    try {
+      const response = await fetch("/marketing/creative/status", {headers: {"Accept": "application/json"}});
+      const data = await response.json();
+      status.textContent = data.connected
+        ? "Đã kết nối · " + (data.devices || []).map(device => device.name).join(", ")
+        : "Chưa kết nối · Cần chạy ComfyUI trên máy chủ CRM.";
+      status.className = data.connected ? "small text-success" : "small text-warning";
+    } catch (error) {
+      status.textContent = "Không đọc được trạng thái ComfyUI.";
+      status.className = "small text-danger";
+    }
+  };
+  button.addEventListener("click", check);
+  check();
+})();
+</script>
+
 <section class="panel p-3 p-md-4">
   <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
     <div>
