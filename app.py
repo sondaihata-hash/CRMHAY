@@ -57,6 +57,7 @@ import hmac
 import time
 import threading
 import uuid
+from marketing_media import configured_media_roots, scan_media_roots
 
 MAX_VND_AMOUNT = Decimal('9007199254740991')
 
@@ -7755,6 +7756,21 @@ def generate_marketing_copy_with_local_ai(topic, page_names):
     if not title or not body:
         raise RuntimeError('AI trả về nội dung chưa đầy đủ. Vui lòng thử lại.')
     return title, body
+
+
+@app.route('/marketing/media/library')
+@admin_required
+def ai_marketing_media_library():
+    """Read-only listing of media from administrator-configured local folders."""
+    roots = configured_media_roots()
+    items = scan_media_roots(roots)
+    return jsonify({
+        'items': items,
+        'count': len(items),
+        'limit': 500,
+        'configured': bool(roots),
+        'read_only': True,
+    })
 
 
 @app.route('/marketing')
