@@ -95,6 +95,41 @@
   </div>
   <div class="small text-secondary mt-3" id="marketing-media-status" role="status">Đang tải danh sách tư liệu…</div>
   <div class="row g-3 mt-1" id="marketing-media-results"></div>
+  <div class="border rounded p-3 mt-3" id="marketing-video-builder">
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+      <div>
+        <h3 class="h6 mb-1">Dựng video quảng cáo offline bằng FFmpeg</h3>
+        <p class="small text-secondary mb-0">Chọn tối đa 8 ảnh ở phía trên. CRM tạo video MP4, chuyển cảnh fade, không dùng GPU hoặc API trả phí.</p>
+      </div>
+      <span class="badge text-bg-success">0 USD API</span>
+    </div>
+    <form method="post" action="{{ url_for('ai_marketing_video_build') }}" class="row g-2 mt-2">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="selected_media" id="video-selected-media" value="[]">
+      <div class="col-md-4">
+        <label class="form-label small" for="video-aspect">Tỷ lệ khung hình</label>
+        <select class="form-select" id="video-aspect" name="aspect">
+          <option value="square">Vuông 1:1 · 1080×1080</option>
+          <option value="landscape">Ngang 16:9 · 1920×1080</option>
+          <option value="portrait">Dọc 9:16 · 1080×1920</option>
+        </select>
+      </div>
+      <div class="col-md-4">
+        <label class="form-label small" for="video-scene-duration">Thời lượng mỗi ảnh</label>
+        <select class="form-select" id="video-scene-duration" name="seconds_per_scene">
+          <option value="3">3 giây</option>
+          <option value="4" selected>4 giây</option>
+          <option value="5">5 giây</option>
+          <option value="6">6 giây</option>
+          <option value="8">8 giây</option>
+        </select>
+      </div>
+      <div class="col-md-4 d-grid align-items-end">
+        <button class="btn btn-outline-primary" type="submit">Dựng video từ ảnh đã chọn</button>
+      </div>
+    </form>
+    <p class="small text-secondary mt-2 mb-0">Tệp MP4 được lưu trong thư mục AI_GENERATED của kho media. Đây là bản dựng hình ảnh và chuyển cảnh; chưa thêm nhạc, giọng đọc hoặc chữ động. Vẫn phải kiểm tra trước khi đăng.</p>
+  </div>
 </section>
 <script>
 (() => {
@@ -181,6 +216,8 @@
       root_index: Number(box.dataset.root), relative_path: box.dataset.path
     }));
     if (selectionInput) selectionInput.value = JSON.stringify(values);
+    const videoSelectionInput = document.getElementById("video-selected-media");
+    if (videoSelectionInput) videoSelectionInput.value = JSON.stringify(values);
     const count = values.length;
     const hint = document.getElementById("marketing-media-selection-count");
     if (hint) hint.textContent = "Đã chọn " + count + "/8 tư liệu.";
