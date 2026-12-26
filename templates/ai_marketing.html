@@ -308,6 +308,132 @@
   </div>
 </section>
 
+
+<section class="panel p-3 p-md-4 mb-4" id="creative-agent-panel">
+  <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+    <div>
+      <p class="kpi-label mb-2">WINDOWS AI AGENT · KẾT NỐI MÁY TÍNH CÁ NHÂN</p>
+      <h2 class="section-title">Tạo ảnh qua máy Windows của anh</h2>
+      <p class="text-secondary mt-2 mb-0">CRM xếp hàng tác vụ. Máy Windows tự nhận việc, chạy Ollama + ComfyUI và gửi ảnh trở lại CRM qua HTTPS.</p>
+    </div>
+    <span class="badge text-bg-info">Không mở cổng mạng vào máy tính</span>
+  </div>
+  <div class="alert alert-warning mt-3 mb-3 small">Lần đầu cần cấp khóa Agent và cấu hình khóa trong Windows. Khóa chỉ hiển thị một lần; hãy lưu an toàn, không gửi cho người khác.</div>
+  <div class="d-flex flex-wrap gap-2 mb-3">
+    <button class="btn btn-outline-primary btn-sm" type="button" id="creative-agent-enroll">Cấp / đổi khóa Agent</button>
+    <span class="small text-secondary align-self-center" id="creative-agent-connection">Chưa xác nhận Agent đang trực tuyến</span>
+  </div>
+  <div id="creative-agent-token-wrap" class="d-none mb-3">
+    <label class="form-label small fw-semibold" for="creative-agent-token">Khóa Agent mới — chỉ hiển thị lần này</label>
+    <div class="input-group">
+      <input class="form-control" id="creative-agent-token" readonly>
+      <button class="btn btn-outline-secondary" type="button" id="creative-agent-copy">Sao chép khóa</button>
+    </div>
+    <div class="form-text">Đưa khóa này vào biến CRM_AGENT_TOKEN trên máy Windows. Cấp khóa mới sẽ thu hồi khóa cũ.</div>
+  </div>
+  <div class="row g-2 align-items-end">
+    <div class="col-md-5">
+      <label class="form-label small fw-semibold" for="creative-agent-draft">Bản nháp cần tạo ảnh</label>
+      <select class="form-select" id="creative-agent-draft">
+        {% for draft in drafts if draft.status == 'pending_review' %}
+        <option value="{{ draft.id }}">{{ draft.title }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-3">
+      <label class="form-label small fw-semibold" for="creative-agent-brand">Thương hiệu</label>
+      <select class="form-select" id="creative-agent-brand"><option>IHATA</option><option>ROSAROCK</option></select>
+    </div>
+    <div class="col-md-2">
+      <label class="form-label small fw-semibold" for="creative-agent-size">Kích thước</label>
+      <select class="form-select" id="creative-agent-size"><option value="512">512</option><option value="640">640</option></select>
+    </div>
+    <div class="col-md-2 d-grid">
+      <button class="btn btn-primary" type="button" id="creative-agent-queue">Giao việc tạo ảnh</button>
+    </div>
+  </div>
+  <div class="small text-secondary mt-2" id="creative-agent-message" role="status">Tác vụ chỉ được tạo khi anh nhấn nút giao việc. Không tự đăng bài.</div>
+  <div class="table-responsive mt-3">
+    <table class="table table-sm align-middle mb-0">
+      <thead><tr><th>Tác vụ</th><th>Thương hiệu</th><th>Trạng thái</th><th>Kết quả</th></tr></thead>
+      <tbody id="creative-agent-jobs">
+        {% for job in creative_agent_jobs %}
+        <tr><td class="text-break">{{ job.id[:8] }}</td><td>{{ job.brand }}</td>
+          <td>{{ job.status }}</td><td class="text-break">{{ job.result_path or job.error_message or '—' }}</td></tr>
+        {% else %}
+        <tr><td colspan="4" class="text-secondary">Chưa có tác vụ Agent.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+<script>
+(() => {
+  const root = document.getElementById("creative-agent-panel");
+  if (!root) return;
+  const csrf = document.querySelector('#creative-agent-panel')?.closest('body')?.querySelector('input[name="_csrf_token"]')?.value
+    || document.querySelector('input[name="_csrf_token"]')?.value || "";
+  const message = document.getElementById("creative-agent-message");
+  const jobsBody = document.getElementById("creative-agent-jobs");
+  const tokenWrap = document.getElementById("creative-agent-token-wrap");
+  const tokenInput = document.getElementById("creative-agent-token");
+  const connection = document.getElementById("creative-agent-connection");
+  const headers = {"Accept":"application/json","Content-Type":"application/json","X-CSRF-Token":csrf};
+  async function refreshJobs() {
+    try {
+      const response = await fetch("/marketing/creative/agent/status", {headers:{"Accept":"application/json"}});
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.message || "Không tải được trạng thái.");
+      jobsBody.replaceChildren();
+      if (!data.jobs.length) {
+        const tr=document.createElement("tr"), td=document.createElement("td");
+        td.colSpan=4; td.className="text-secondary"; td.textContent="Chưa có tác vụ Agent.";
+        tr.append(td); jobsBody.append(tr);
+      }
+      data.jobs.forEach(job => {
+        const tr=document.createElement("tr");
+        [job.id.slice(0,8),job.brand,job.status,job.result_path || job.error_message || "—"].forEach(value=>{
+          const td=document.createElement("td"); td.textContent=value; td.className="text-break"; tr.append(td);
+        });
+        jobsBody.append(tr);
+      });
+    } catch (error) { connection.textContent = "Chưa lấy được trạng thái hàng đợi"; }
+  }
+  document.getElementById("creative-agent-enroll").addEventListener("click", async () => {
+    if (!confirm("Cấp khóa mới sẽ thu hồi khóa Agent đang dùng. Tiếp tục?")) return;
+    message.textContent="Đang cấp khóa bảo mật…";
+    try {
+      const response=await fetch("/marketing/creative/agent/enroll",{method:"POST",headers,body:"{}"});
+      const data=await response.json();
+      if(!response.ok || !data.ok) throw new Error(data.message || "Không cấp được khóa.");
+      tokenInput.value=data.token; tokenWrap.classList.remove("d-none");
+      message.textContent=data.message;
+    } catch(error){ message.textContent=error.message; }
+  });
+  document.getElementById("creative-agent-copy").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(tokenInput.value); message.textContent="Đã sao chép khóa. Hãy lưu trong Windows và không chia sẻ."; }
+    catch(error) { tokenInput.select(); message.textContent="Không tự sao chép được; hãy sao chép khóa đang hiển thị."; }
+  });
+  document.getElementById("creative-agent-queue").addEventListener("click", async () => {
+    const draft=document.getElementById("creative-agent-draft").value;
+    if(!draft){message.textContent="Chưa có bản nháp đang chờ duyệt.";return;}
+    message.textContent="Đang đưa tác vụ vào hàng đợi…";
+    try {
+      const response=await fetch("/marketing/creative/agent/jobs",{method:"POST",headers,body:JSON.stringify({
+        draft_id:Number(draft),brand:document.getElementById("creative-agent-brand").value,
+        size:Number(document.getElementById("creative-agent-size").value),steps:20
+      })});
+      const data=await response.json();
+      if(!response.ok || !data.ok) throw new Error(data.message || "Không tạo được tác vụ.");
+      message.textContent="Đã giao tác vụ "+data.job_id+". Windows Agent sẽ tự nhận khi đang chạy.";
+      refreshJobs();
+    } catch(error){message.textContent=error.message;}
+  });
+  refreshJobs();
+  setInterval(refreshJobs,5000);
+})();
+</script>
+
 <section class="panel p-3 p-md-4 mb-4" id="marketing-creative-engine">
   <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
     <div>
