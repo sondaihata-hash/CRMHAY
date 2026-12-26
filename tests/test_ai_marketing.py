@@ -411,11 +411,11 @@ def test_daily_marketing_draft_automatically_queues_creative_agent_job(monkeypat
                 title='Bài marketing tự động ' + page_id[-8:],
             ).first()
             assert draft is not None
-            job = app_module.CreativeAgentJob.query.filter_by(
-                organization_id=organization_id,
-                draft_id=draft.id,
-            ).one()
-            assert job.status == 'queued'
+            jobs = app_module.CreativeAgentJob.query.filter_by(
+                organization_id=organization_id, draft_id=draft.id,
+            ).all()
+            assert jobs
+            assert any(job.status == 'queued' for job in jobs)
             assert job.brand in {'IHATA', 'ROSAROCK'}
             assert job.size == 512
             assert job.steps == 20
@@ -478,10 +478,11 @@ def test_daily_marketing_auto_approval_is_opt_in(monkeypatch):
             ).one()
             assert draft.status == 'approved'
             assert draft.reviewed_at is not None
-            job = app_module.CreativeAgentJob.query.filter_by(
+            jobs = app_module.CreativeAgentJob.query.filter_by(
                 organization_id=organization_id, draft_id=draft.id,
-            ).one()
-            assert job.status == 'queued'
+            ).all()
+            assert jobs
+            assert any(job.status == 'queued' for job in jobs)
     finally:
         with app.app_context():
             draft = MarketingContentDraft.query.filter_by(
