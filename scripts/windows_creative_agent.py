@@ -61,25 +61,57 @@ def ollama_prompt(job):
     return prompt[:4000]
 
 
-def submit_comfy(prompt, job):
+def upload_reference_to_comfy(image_bytes, filename):
+    boundary = "----CRMHAY" + uuid.uuid4().hex
+    safe_name = Path(filename).name.replace('"', '')
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="image"; filename="{safe_name}"\r\n'
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).encode("utf-8") + image_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    request = urllib.request.Request(
+        COMFY_URL.rstrip("/") + "/upload/image", data=body,
+        headers={"Content-Type": "multipart/form-data; boundary=" + boundary},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=90) as response:
+        result = json.loads(response.read(1024 * 1024).decode("utf-8"))
+    name = result.get("name")
+    if not name:
+        raise RuntimeError("ComfyUI không nhận được ảnh tham chiếu.")
+    return {"filename": name, "subfolder": result.get("subfolder", ""),
+            "type": result.get("type", "input")}
+
+
+def submit_comfy(prompt, job, reference=None):
     width = int(job["size"])
     steps = int(job["steps"])
     workflow = {
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": CHECKPOINT}},
         "2": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["1", 1]}},
         "3": {"class_type": "CLIPTextEncode", "inputs": {
-            "text": "mờ, chất lượng thấp, kiến trúc méo, watermark, chữ, lỗi hình ảnh",
+            "text": "mờ, chất lượng thấp, kiến trúc méo, watermark, chữ sai, lỗi hình ảnh",
             "clip": ["1", 1]}},
-        "4": {"class_type": "EmptyLatentImage", "inputs": {
-            "width": width, "height": width, "batch_size": 1}},
-        "5": {"class_type": "KSampler", "inputs": {
-            "seed": int(uuid.uuid4().int % 2147483647), "steps": steps, "cfg": 7,
-            "sampler_name": "euler", "scheduler": "normal", "denoise": 1,
-            "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0],
-            "latent_image": ["4", 0]}},
         "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
         "7": {"class_type": "SaveImage", "inputs": {"filename_prefix": "CRMHAY_AGENT", "images": ["6", 0]}},
     }
+    if reference:
+        workflow["4"] = {"class_type": "LoadImage", "inputs": {
+            "image": reference["filename"] if not reference.get("subfolder") else reference["subfolder"] + "/" + reference["filename"]}}
+        workflow["8"] = {"class_type": "VAEEncode", "inputs": {
+            "pixels": ["4", 0], "vae": ["1", 2]}}
+        latent = ["8", 0]
+        denoise = 0.35
+    else:
+        workflow["4"] = {"class_type": "EmptyLatentImage", "inputs": {
+            "width": width, "height": width, "batch_size": 1}}
+        latent = ["4", 0]
+        denoise = 1.0
+    workflow["5"] = {"class_type": "KSampler", "inputs": {
+        "seed": int(uuid.uuid4().int % 2147483647), "steps": steps, "cfg": 5.5,
+        "sampler_name": "euler", "scheduler": "normal", "denoise": denoise,
+        "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0],
+        "latent_image": latent}}
     result = request_json(COMFY_URL.rstrip("/") + "/prompt", {"prompt": workflow}, timeout=30)
     prompt_id = result.get("prompt_id")
     if not prompt_id:
@@ -126,8 +158,20 @@ def run_job(job):
     try:
         print(f"[{job_id}] Đang tạo prompt tiếng Việt bằng Ollama…")
         prompt = ollama_prompt(job)
+        reference = None
+        if job.get("has_reference_image"):
+            print(f"[{job_id}] Đang tải ảnh mẫu đã chọn trong bản nháp…")
+            reference_data = request_json(
+                CRM_URL + "/api/creative-agent/jobs/" + job_id + "/reference",
+                bearer=True, timeout=60,
+            )
+            reference_bytes = base64.b64decode(reference_data["image_base64"], validate=True)
+            reference = upload_reference_to_comfy(reference_bytes, reference_data.get("filename", "reference.png"))
+            print(f"[{job_id}] Chạy img2img với mức biến đổi thấp để giữ bố cục ảnh tham chiếu…")
+        else:
+            print(f"[{job_id}] Không có ảnh mẫu; chạy tạo ảnh từ mô tả…")
         print(f"[{job_id}] Đang tạo ảnh bằng ComfyUI…")
-        prompt_id = submit_comfy(prompt, job)
+        prompt_id = submit_comfy(prompt, job, reference)
         image = wait_for_image(prompt_id)
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         local_path = OUTPUT_DIR / f"crmhay_{job_id}.png"
