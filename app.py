@@ -7781,6 +7781,9 @@ def ai_marketing_generate():
     requested_page_ids = list(dict.fromkeys(
         value.strip() for value in request.form.getlist('page_ids') if value.strip()
     ))
+    if len(requested_page_ids) > 7:
+        flash('Mỗi bản nháp chỉ được gắn tối đa 7 Fanpage.', 'warning')
+        return redirect(url_for('ai_marketing'))
     pages = FacebookInboxPage.query.filter(
         FacebookInboxPage.organization_id == organization_id,
         FacebookInboxPage.page_id.in_(requested_page_ids),
