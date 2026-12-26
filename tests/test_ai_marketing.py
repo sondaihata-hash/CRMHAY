@@ -94,6 +94,7 @@ def test_ai_marketing_draft_cannot_be_reviewed_across_organizations():
         other = app_module.Organization(name='Other marketing org', slug=f'mkt-{uuid.uuid4().hex[:12]}')
         db.session.add(other)
         db.session.flush()
+        other_id = other.id
         draft = MarketingContentDraft(
             organization_id=other.id,
             title='Private draft',
@@ -120,5 +121,17 @@ def test_ai_marketing_draft_cannot_be_reviewed_across_organizations():
     finally:
         with app.app_context():
             db.session.query(MarketingContentDraft).filter_by(id=draft_id).delete()
-            db.session.query(app_module.Organization).filter_by(id=other.id).delete()
+            db.session.query(app_module.Organization).filter_by(id=other_id).delete()
             db.session.commit()
+
+
+
+def test_marketing_ai_endpoint_rejects_non_local_service(monkeypatch):
+    monkeypatch.setenv('CRM_MARKETING_AI_URL', 'https://example.com/api/generate')
+    try:
+        app_module.generate_marketing_copy_with_local_ai(
+            'Giới thiệu sơn đá', ['IHATA'],
+        )
+        assert False, 'Remote AI endpoint must not be used.'
+    except RuntimeError as error:
+        assert 'cục bộ' in str(error)
