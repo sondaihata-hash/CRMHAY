@@ -336,6 +336,8 @@ class CreativeAgentJob(db.Model):
     brand = db.Column(db.String(20), nullable=False)
     size = db.Column(db.Integer, nullable=False, default=512)
     steps = db.Column(db.Integer, nullable=False, default=20)
+    reference_root_index = db.Column(db.Integer, nullable=True)
+    reference_relative_path = db.Column(db.String(1000), nullable=True)
     status = db.Column(db.String(20), nullable=False, default='queued', index=True)
     result_path = db.Column(db.String(500), nullable=True)
     error_message = db.Column(db.String(500), nullable=True)
@@ -7962,9 +7964,36 @@ def marketing_creative_agent_queue():
     ).first()
     if not draft:
         return jsonify({'ok': False, 'message': 'Không tìm thấy bản nháp đang chờ kiểm duyệt.'}), 404
+    # Use the first verified image already attached to the draft as an optional
+    # visual reference. The agent receives it only through the authenticated API.
+    reference_root_index = None
+    reference_relative_path = None
+    try:
+        manifest = json.loads(draft.media_manifest or '[]')
+        for item in manifest if isinstance(manifest, list) else []:
+            if not isinstance(item, dict) or item.get('media_type') != 'image':
+                continue
+            root_index = int(item.get('root_index', -1))
+            relative = Path(str(item.get('relative_path') or ''))
+            roots = configured_media_roots()
+            if root_index < 0 or root_index >= len(roots) or relative.is_absolute() or not relative.parts:
+                continue
+            root = Path(roots[root_index]).resolve(strict=True)
+            candidate = (root / relative).resolve(strict=True)
+            candidate.relative_to(root)
+            if candidate.is_file() and not candidate.is_symlink() and candidate.suffix.lower() in {'.png', '.jpg', '.jpeg', '.webp'}:
+                reference_root_index = root_index
+                reference_relative_path = relative.as_posix()
+                break
+    except (TypeError, ValueError, OSError, RuntimeError, json.JSONDecodeError):
+        reference_root_index = None
+        reference_relative_path = None
     job = CreativeAgentJob(
         organization_id=active_organization_id(), draft_id=draft.id,
-        brand=brand, size=size, steps=steps, status='queued',
+        brand=brand, size=size, steps=steps,
+        reference_root_index=reference_root_index,
+        reference_relative_path=reference_relative_path,
+        status='queued',
     )
     db.session.add(job)
     record_audit('marketing.creative_agent_job_queued', 'CreativeAgentJob', job.id,
@@ -8013,7 +8042,47 @@ def api_creative_agent_next():
     return jsonify({'ok': True, 'job': {
         'id': job.id, 'brand': job.brand, 'size': job.size, 'steps': job.steps,
         'title': draft.title, 'topic': draft.topic, 'body': draft.body[:1800],
+        'has_reference_image': bool(job.reference_relative_path),
     }})
+
+
+@app.route('/api/creative-agent/jobs/<job_id>/reference', methods=['GET'])
+def api_creative_agent_reference(job_id):
+    organization_id = _creative_agent_org_from_token()
+    if not organization_id:
+        return jsonify({'ok': False, 'message': 'Xác thực Agent thất bại.'}), 401
+    job = CreativeAgentJob.query.filter_by(
+        id=job_id, organization_id=organization_id, status='running',
+    ).first()
+    if not job or not job.reference_relative_path or job.reference_root_index is None:
+        return jsonify({'ok': False, 'message': 'Tác vụ không có ảnh tham chiếu.'}), 404
+    roots = configured_media_roots()
+    if job.reference_root_index < 0 or job.reference_root_index >= len(roots):
+        return jsonify({'ok': False, 'message': 'Kho ảnh tham chiếu không còn khả dụng.'}), 404
+    try:
+        root = Path(roots[job.reference_root_index]).resolve(strict=True)
+        relative = Path(job.reference_relative_path)
+        if relative.is_absolute() or any(part in {'', '.', '..'} for part in relative.parts):
+            abort(404)
+        candidate = (root / relative).resolve(strict=True)
+        candidate.relative_to(root)
+        if not candidate.is_file() or candidate.is_symlink() or candidate.suffix.lower() not in {'.png', '.jpg', '.jpeg', '.webp'}:
+            abort(404)
+        if candidate.stat().st_size > 10 * 1024 * 1024:
+            return jsonify({'ok': False, 'message': 'Ảnh tham chiếu vượt giới hạn 10 MB.'}), 413
+        raw = candidate.read_bytes()
+        with Image.open(io.BytesIO(raw)) as image_check:
+            if image_check.format not in {'PNG', 'JPEG', 'WEBP'}:
+                abort(415)
+            if image_check.width > 4096 or image_check.height > 4096:
+                abort(415)
+            image_check.verify()
+        return jsonify({
+            'ok': True, 'filename': candidate.name,
+            'image_base64': base64.b64encode(raw).decode('ascii'),
+        })
+    except (OSError, RuntimeError, ValueError, UnidentifiedImageError, Image.DecompressionBombError):
+        return jsonify({'ok': False, 'message': 'Không đọc được ảnh tham chiếu hợp lệ.'}), 415
 
 
 @app.route('/api/creative-agent/jobs/<job_id>/complete', methods=['POST'])
