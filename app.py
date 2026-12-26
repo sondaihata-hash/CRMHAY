@@ -7806,11 +7806,12 @@ def ai_marketing_creative_history():
     prompt_id = (request.args.get('prompt_id') or '').strip()
     try:
         history = get_creative_job_history(prompt_id)
+        outputs = list_creative_outputs(prompt_id)
     except ValueError as error:
         return jsonify({'ok': False, 'message': str(error)}), 400
     except RuntimeError as error:
         return jsonify({'ok': False, 'message': str(error)}), 503
-    return jsonify({'ok': True, 'prompt_id': prompt_id, 'history': history, 'outputs': list_creative_outputs(prompt_id)})
+    return jsonify({'ok': True, 'prompt_id': prompt_id, 'history': history, 'outputs': outputs})
 
 
 @app.route('/marketing/creative/import', methods=['POST'])
