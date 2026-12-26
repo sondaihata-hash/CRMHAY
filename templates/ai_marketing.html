@@ -259,7 +259,7 @@
     <div>
       <p class="kpi-label mb-2">Tự động hóa</p>
       <h2 class="section-title">Lịch tạo bản nháp mỗi ngày</h2>
-      <p class="small text-secondary mb-2">Mặc định 09:00 giờ Việt Nam. Hệ thống chỉ tạo bản nháp chờ duyệt, tuyệt đối không tự đăng Facebook.</p>
+      <p class="small text-secondary mb-2">Một lần thiết lập: hệ thống tự tạo nội dung, chọn ảnh cùng thương hiệu, giao máy Windows tạo ảnh và dựng video. Chế độ tự duyệt chỉ duyệt nội dung nội bộ, không tự đăng Facebook.</p>
       {% if not scheduler_available %}<div class="alert alert-warning py-2 small">Tính năng lịch chưa được bật trên máy chủ. Lưu cài đặt ở đây chưa kích hoạt chạy tự động.</div>{% endif %}
     </div>
   </div>
@@ -276,9 +276,16 @@
         <option value="1" {% if daily_settings and daily_settings.enabled %}selected{% endif %}>Bật lịch tạo bản nháp</option>
       </select>
     </div>
-    <div class="col-auto"><button class="btn btn-primary">Lưu lịch</button></div>
+    <div class="col-auto">
+      <label class="form-label small fw-semibold d-block" for="marketing-auto-approve">Kiểm duyệt</label>
+      <select class="form-select" id="marketing-auto-approve" name="auto_approve">
+        <option value="0" {% if not daily_settings or not daily_settings.auto_approve %}selected{% endif %}>Duyệt thủ công</option>
+        <option value="1" {% if daily_settings and daily_settings.auto_approve %}selected{% endif %}>Tự duyệt nội dung</option>
+      </select>
+    </div>
+    <div class="col-auto"><button class="btn btn-primary">Lưu thiết lập</button></div>
   </form>
-  <div class="small text-secondary mt-2">Bản nháp tự động hiện ở mục Kiểm duyệt. Không tự chọn ảnh/video để tránh ghép nhầm thương hiệu hoặc mã mẫu.</div>
+  <div class="small text-secondary mt-2">Tự động chọn tối đa 3 ảnh đúng thương hiệu từ thư viện, tạo ảnh AI và dựng video vuông khi Agent hoàn tất. Nếu thiếu ảnh hoặc FFmpeg, hệ thống vẫn giữ ảnh và ghi nhận lỗi video. Không tự đăng bài trong cả hai chế độ.</div>
   <div class="mt-3">
     <h3 class="h6 mb-2">Lịch sử chạy gần đây</h3>
     {% if daily_runs %}
@@ -314,7 +321,7 @@
     <div>
       <p class="kpi-label mb-2">WINDOWS AI AGENT · KẾT NỐI MÁY TÍNH CÁ NHÂN</p>
       <h2 class="section-title">Tạo ảnh qua máy Windows của anh</h2>
-      <p class="text-secondary mt-2 mb-0">CRM xếp hàng tác vụ. Máy Windows tự nhận việc, chạy Ollama + ComfyUI và gửi ảnh trở lại CRM qua HTTPS. Nếu bản nháp có ảnh mẫu đã chọn, Agent dùng ảnh đầu tiên làm tham chiếu img2img.</p>
+      <p class="text-secondary mt-2 mb-0">CRM tự xếp hàng tác vụ từ lịch hằng ngày. Máy Windows tự nhận việc, chạy Ollama + ComfyUI, gửi ảnh về CRM; CRM tự chọn ảnh cùng thương hiệu và dựng video. Nếu bản nháp có ảnh mẫu đã chọn, Agent dùng ảnh đầu tiên làm tham chiếu img2img.</p>
     </div>
     <span class="badge text-bg-info">Không mở cổng mạng vào máy tính</span>
   </div>
@@ -352,7 +359,7 @@
       <button class="btn btn-primary" type="button" id="creative-agent-queue">Giao việc tạo ảnh</button>
     </div>
   </div>
-  <div class="small text-secondary mt-2" id="creative-agent-message" role="status">Tác vụ chỉ được tạo khi anh nhấn nút giao việc. Ảnh tham chiếu lấy từ tư liệu hình ảnh đã chọn trong bản nháp; nếu không có, Agent tạo từ mô tả. Img2img vẫn có thể làm thay đổi chi tiết sản phẩm — cần kiểm tra trước khi dùng. Không tự đăng bài.</div>
+  <div class="small text-secondary mt-2" id="creative-agent-message" role="status">Tác vụ hằng ngày được tự tạo theo lịch; có thể giao thủ công khi cần. Ảnh tham chiếu lấy từ tư liệu hình ảnh đã chọn trong bản nháp; nếu không có, Agent tạo từ mô tả. Img2img vẫn có thể làm thay đổi chi tiết sản phẩm — cần kiểm tra trước khi dùng. Không tự đăng bài.</div>
   <div class="table-responsive mt-3">
     <table class="table table-sm align-middle mb-0">
       <thead><tr><th>Tác vụ</th><th>Thương hiệu</th><th>Trạng thái</th><th>Kết quả</th></tr></thead>
