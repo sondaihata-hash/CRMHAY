@@ -7831,7 +7831,23 @@ def ai_marketing_review(draft_id):
     if draft.status != 'pending_review':
         flash('Chỉ bản nháp đang chờ duyệt mới được thay đổi trạng thái.', 'warning')
         return redirect(url_for('ai_marketing'))
-    if action == 'approve':
+    if action == 'save':
+        title = (request.form.get('title') or '').strip()
+        body = (request.form.get('body') or '').strip()
+        if not title or len(title) > 240 or not body or len(body) > 12000:
+            flash('Tiêu đề hoặc nội dung không hợp lệ (tối đa 240/12.000 ký tự).', 'warning')
+            return redirect(url_for('ai_marketing'))
+        draft.title = title
+        draft.body = body
+        draft.updated_at = datetime.utcnow()
+        record_audit(
+            'marketing.draft_edited', 'MarketingContentDraft', draft.id,
+            organization_id=organization_id,
+        )
+        db.session.commit()
+        flash('Đã lưu chỉnh sửa. Bản nháp vẫn chờ duyệt.', 'success')
+        return redirect(url_for('ai_marketing'))
+    elif action == 'approve':
         draft.status = 'approved'
         message = 'Đã duyệt bản nháp. Bài vẫn chưa được đăng lên Facebook.'
         audit_action = 'marketing.draft_approved'
