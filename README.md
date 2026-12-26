@@ -37,3 +37,11 @@ worker và health check.
 Mã nguồn Capacitor nằm trong thư mục `../crmhay-mobile` khi checkout theo cấu
 trúc workspace hiện tại. Quy trình build Android được mô tả trong
 [APP_MOBILE_SETUP.md](APP_MOBILE_SETUP.md).
+
+
+## AI Creative Engine (không dùng API trả phí)
+
+Xem [hướng dẫn cài đặt ComfyUI local và nhập media](docs/AI_CREATIVE_ENGINE.md).
+AI Creative Engine chạy ComfyUI trên cùng máy với CRMHAY, hỗ trợ tạo ảnh/video
+theo workflow API, kiểm tra đầu ra và nhập thủ công vào thư viện media. Mọi nội
+dung vẫn phải qua bước duyệt của quản trị viên trước khi xuất bản.
