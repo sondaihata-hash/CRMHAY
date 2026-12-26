@@ -86,7 +86,7 @@ def scan_media_roots(roots: list[Path], limit: int = MAX_FILES) -> list[dict]:
     """Return safe metadata only. Never modify, copy, or expose absolute paths."""
     results: list[dict] = []
     bounded_limit = max(1, min(int(limit), MAX_FILES))
-    for root in roots:
+    for root_index, root in enumerate(roots):
         try:
             safe_root = root.resolve(strict=True)
             if not safe_root.is_dir():
@@ -125,6 +125,7 @@ def scan_media_roots(roots: list[Path], limit: int = MAX_FILES) -> list[dict]:
                         **classify_media(relative, media_type),
                         "size_bytes": stat.st_size,
                         "modified_at": int(stat.st_mtime),
+                        "root_index": root_index,
                     })
                     if len(results) >= bounded_limit:
                         return results
