@@ -318,36 +318,42 @@
     <span class="badge text-bg-success">Local · Không phí API</span>
   </div>
   <div class="alert alert-info mt-3 mb-3" role="note">
-    Cần cài và chạy ComfyUI tại <code>http://127.0.0.1:8188</code>. Trong ComfyUI, xuất workflow bằng chế độ <strong>Save (API Format)</strong>, sau đó dán JSON vào đây. Workflow phải có chuỗi <code>{% raw %}{{PROMPT}}{% endraw %}</code> trong ô positive prompt. Chỉ dùng workflow/node đáng tin cậy.
+    CRMHAY dùng workflow Stable Diffusion 1.5 tích hợp sẵn: tự nạp checkpoint, tạo ảnh 512×512, kiểm tra kết quả và nhập ảnh vào thư viện media. Không cần tự tạo node hoặc dán JSON. ComfyUI phải chạy trên cùng máy với CRMHAY.
   </div>
   <div class="d-flex align-items-center gap-2 mb-3">
     <span class="small fw-semibold">Kết nối ComfyUI:</span>
     <span class="small text-secondary" id="creative-engine-status">Đang kiểm tra…</span>
     <button class="btn btn-outline-secondary btn-sm ms-auto" type="button" id="creative-engine-refresh">Kiểm tra lại</button>
   </div>
-  <form method="post" action="{{ url_for('ai_marketing_creative_generate') }}">
+  <form method="post" action="{{ url_for('ai_marketing_creative_generate') }}" id="creative-auto-form">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="media_kind" value="image">
+    <input type="hidden" name="workflow_json" id="creative-workflow-json">
     <div class="row g-3">
-      <div class="col-md-3">
-        <label class="form-label fw-semibold" for="creative-kind">Loại đầu ra</label>
-        <select class="form-select" id="creative-kind" name="media_kind">
-          <option value="image">Tạo hình ảnh</option>
-          <option value="video">Tạo video</option>
+      <div class="col-12">
+        <label class="form-label fw-semibold" for="creative-prompt">Mô tả hình ảnh muốn tạo</label>
+        <textarea class="form-control" id="creative-prompt" name="prompt" rows="3" maxlength="4000" required placeholder="Ví dụ: Biệt thự hiện đại sử dụng sơn đá tự nhiên ROSAROCK, ánh sáng ban ngày, góc chụp kiến trúc chuyên nghiệp…"></textarea>
+      </div>
+      <div class="col-md-4">
+        <label class="form-label fw-semibold" for="creative-size">Độ phân giải thử nghiệm</label>
+        <select class="form-select" id="creative-size">
+          <option value="512" selected>512 × 512 · Khuyến nghị GTX 1650</option>
+          <option value="640">640 × 640 · Có thể chậm/thiếu VRAM</option>
         </select>
       </div>
-      <div class="col-md-9">
-        <label class="form-label fw-semibold" for="creative-prompt">Prompt marketing</label>
-        <textarea class="form-control" id="creative-prompt" name="prompt" rows="2" maxlength="4000" required placeholder="Ví dụ: Ảnh kiến trúc biệt thự hiện đại, ánh sáng ban ngày, bề mặt tường sơn đá tự nhiên…"></textarea>
+      <div class="col-md-4">
+        <label class="form-label fw-semibold" for="creative-steps">Số bước</label>
+        <select class="form-select" id="creative-steps">
+          <option value="15">15 · Nhanh</option>
+          <option value="20" selected>20 · Cân bằng</option>
+          <option value="25">25 · Chậm hơn</option>
+        </select>
       </div>
-      <div class="col-12">
-        <label class="form-label fw-semibold" for="creative-workflow">ComfyUI workflow (API JSON)</label>
-        <textarea class="form-control font-monospace" id="creative-workflow" name="workflow_json" rows="7" maxlength="2097152" required placeholder="Dán JSON đã xuất bằng Save (API Format) từ ComfyUI…"></textarea>
-        <div class="form-text">Workflow được gửi trực tiếp đến ComfyUI local. CRM không tự tải model hoặc tự cài node tùy chỉnh.</div>
-      </div>
-      <div class="col-12 d-grid d-md-flex justify-content-md-end">
-        <button class="btn btn-primary" type="submit">Gửi tác vụ tạo media</button>
+      <div class="col-md-4 d-grid align-items-end">
+        <button class="btn btn-primary" id="creative-run-button" type="submit">Tạo ảnh và tự nhập vào thư viện</button>
       </div>
     </div>
+    <div class="small text-secondary mt-2">Quy trình tự động: gửi prompt → ComfyUI tạo ảnh → CRM kiểm tra kết quả → lưu vào AI_GENERATED. Người dùng vẫn duyệt ảnh trước khi sử dụng; không tự đăng bài.</div>
   </form>
   <div class="border rounded p-3 mt-3" id="creative-output-panel">
     <h3 class="h6 mb-2">Kết quả tác vụ và nhập vào thư viện</h3>
@@ -382,6 +388,76 @@
   };
   button.addEventListener("click", check);
   check();
+
+  const autoForm = document.getElementById("creative-auto-form");
+  if (autoForm) {
+    const runButton = document.getElementById("creative-run-button");
+    const promptField = document.getElementById("creative-prompt");
+    const workflowField = document.getElementById("creative-workflow-json");
+    const sizeField = document.getElementById("creative-size");
+    const stepsField = document.getElementById("creative-steps");
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const buildWorkflow = () => ({
+      "1": {class_type:"CheckpointLoaderSimple", inputs:{ckpt_name:"v1-5-pruned-emaonly-fp16.safetensors"}},
+      "2": {class_type:"CLIPTextEncode", inputs:{text:"{{PROMPT}}", clip:["1",1]}},
+      "3": {class_type:"CLIPTextEncode", inputs:{text:"blurry, low quality, distorted architecture, deformed structure, watermark, text, artifacts", clip:["1",1]}},
+      "4": {class_type:"EmptyLatentImage", inputs:{width:Number(sizeField.value), height:Number(sizeField.value), batch_size:1}},
+      "5": {class_type:"KSampler", inputs:{seed:"{{SEED}}", steps:Number(stepsField.value), cfg:7, sampler_name:"euler", scheduler:"normal", denoise:1, model:["1",0], positive:["2",0], negative:["3",0], latent_image:["4",0]}},
+      "6": {class_type:"VAEDecode", inputs:{samples:["5",0], vae:["1",2]}},
+      "7": {class_type:"SaveImage", inputs:{filename_prefix:"CRMHAY_AI", images:["6",0]}}
+    });
+    autoForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (!promptField.value.trim()) return;
+      runButton.disabled = true;
+      outputList.replaceChildren();
+      outputStatus.textContent = "Đang gửi workflow tạo ảnh đến ComfyUI…";
+      try {
+        workflowField.value = JSON.stringify(buildWorkflow());
+        const formData = new FormData(autoForm);
+        const response = await fetch(autoForm.action, {method:"POST", body:formData, headers:{"Accept":"application/json"}});
+        const job = await response.json();
+        if (!response.ok || !job.ok || !job.prompt_id) throw new Error(job.message || "Không gửi được tác vụ.");
+        promptInput.value = job.prompt_id;
+        outputStatus.textContent = "Đã gửi tác vụ " + job.prompt_id + ". Đang chờ ComfyUI tạo ảnh…";
+        let outputs = [];
+        for (let attempt=0; attempt<90; attempt++) {
+          await wait(2000);
+          const historyResponse = await fetch("/marketing/creative/history?prompt_id=" + encodeURIComponent(job.prompt_id), {headers:{"Accept":"application/json"}});
+          const history = await historyResponse.json();
+          if (!historyResponse.ok || !history.ok) throw new Error(history.message || "Không đọc được kết quả.");
+          outputs = Array.isArray(history.outputs) ? history.outputs.filter(item => item.media_kind === "image") : [];
+          if (outputs.length) break;
+          outputStatus.textContent = "ComfyUI đang xử lý… (" + ((attempt+1)*2) + " giây)";
+        }
+        if (!outputs.length) throw new Error("Chưa nhận được ảnh sau 180 giây. Kiểm tra cửa sổ ComfyUI để xem lỗi hoặc thiếu VRAM.");
+        outputStatus.textContent = "Đã tạo ảnh. Đang nhập ảnh đầu tiên vào thư viện media…";
+        const importData = new FormData();
+        importData.append("_csrf_token", autoForm.querySelector('[name="_csrf_token"]').value);
+        importData.append("prompt_id", job.prompt_id);
+        importData.append("output_json", JSON.stringify(outputs[0]));
+        const importResponse = await fetch("/marketing/creative/import", {method:"POST", body:importData, headers:{"Accept":"application/json"}});
+        const imported = await importResponse.json();
+        if (!importResponse.ok || !imported.ok) throw new Error(imported.message || "Tạo ảnh thành công nhưng nhập thư viện thất bại.");
+        outputStatus.textContent = "Hoàn tất: " + imported.relative_path + ". Ảnh đã lưu vào thư viện, chưa được đăng.";
+        const card = document.createElement("div");
+        card.className = "col-12 col-md-6";
+        const img = document.createElement("img");
+        img.className = "img-fluid rounded border";
+        img.alt = "Ảnh AI vừa tạo";
+        img.src = "/marketing/media/preview?root=0&path=" + encodeURIComponent(imported.relative_path);
+        const caption = document.createElement("div");
+        caption.className = "small text-secondary mt-2";
+        caption.textContent = imported.filename + " · Đã lưu vào AI_GENERATED";
+        card.append(img, caption);
+        outputList.append(card);
+      } catch (error) {
+        outputStatus.textContent = error.message || "Có lỗi trong quy trình tạo ảnh.";
+      } finally {
+        runButton.disabled = false;
+      }
+    });
+  }
 
   const checkOutput = document.getElementById("creative-check-output");
   const promptInput = document.getElementById("creative-prompt-id");
