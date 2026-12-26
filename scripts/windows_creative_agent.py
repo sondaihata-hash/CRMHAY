@@ -104,8 +104,8 @@ def wait_for_image(prompt_id):
                 url = COMFY_URL.rstrip("/") + "/view?" + query
                 with urllib.request.urlopen(url, timeout=60) as response:
                     content = response.read(7 * 1024 * 1024 + 1)
-                if len(content) > 7 * 1024 * 1024:
-                    raise RuntimeError("Ảnh vượt giới hạn tải lên 7 MB.")
+                if len(content) > 5 * 1024 * 1024:
+                    raise RuntimeError("Ảnh vượt giới hạn tải lên 5 MB.")
                 if not (content.startswith(b"\x89PNG\r\n\x1a\n") or content.startswith(b"\xff\xd8\xff")):
                     raise RuntimeError("ComfyUI trả về định dạng ảnh không hỗ trợ.")
                 return content
