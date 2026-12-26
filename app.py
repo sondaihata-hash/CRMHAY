@@ -8052,6 +8052,8 @@ def marketing_creative_agent_status():
         'id': job.id, 'draft_id': job.draft_id, 'brand': job.brand,
         'status': job.status, 'result_path': job.result_path,
         'preview_url': url_for('marketing_creative_agent_preview', job_id=job.id) if job.status == 'completed' and job.result_path else None,
+        'video_path': job.video_path,
+        'video_url': url_for('marketing_creative_agent_video', job_id=job.id) if job.video_path else None,
         'error_message': job.error_message,
         'created_at': job.created_at.strftime('%d/%m/%Y %H:%M') if job.created_at else '',
     } for job in jobs]})
@@ -8071,6 +8073,10 @@ def api_creative_agent_next():
         id=job.draft_id, organization_id=organization_id, status='pending_review',
     ).first()
     if not draft:
+        draft = MarketingContentDraft.query.filter_by(
+            id=job.draft_id, organization_id=organization_id, status='approved',
+        ).first()
+    if not draft:
         job.status = 'failed'
         job.error_message = 'Bản nháp không còn ở trạng thái chờ kiểm duyệt.'
         job.finished_at = datetime.utcnow()
@@ -8084,6 +8090,30 @@ def api_creative_agent_next():
         'title': draft.title, 'topic': draft.topic, 'body': draft.body[:1800],
         'has_reference_image': bool(job.reference_relative_path),
     }})
+
+
+@app.route('/marketing/creative/agent/jobs/<job_id>/video', methods=['GET'])
+@admin_required
+def marketing_creative_agent_video(job_id):
+    """Serve only the generated MP4 belonging to this organization."""
+    job = CreativeAgentJob.query.filter_by(
+        id=job_id, organization_id=active_organization_id(),
+    ).first_or_404()
+    relative = Path(job.video_path or '')
+    if relative.is_absolute() or not relative.parts or any(part in {'', '.', '..'} for part in relative.parts):
+        abort(404)
+    roots = configured_media_roots()
+    if not roots:
+        abort(404)
+    try:
+        root = Path(roots[0]).resolve(strict=True)
+        candidate = (root / relative).resolve(strict=True)
+        candidate.relative_to(root)
+        if not candidate.is_file() or candidate.is_symlink() or candidate.suffix.lower() != '.mp4':
+            abort(404)
+        return send_file(candidate, mimetype='video/mp4', conditional=True)
+    except (OSError, RuntimeError, ValueError):
+        abort(404)
 
 
 @app.route('/api/creative-agent/jobs/<job_id>/reference', methods=['GET'])
