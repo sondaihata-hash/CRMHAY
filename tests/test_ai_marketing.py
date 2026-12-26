@@ -105,6 +105,41 @@ def test_ai_marketing_generation_creates_review_only_draft(monkeypatch):
             db.session.commit()
 
 
+def test_ai_marketing_generation_rejects_more_than_seven_pages():
+    page_ids = [f'MARKETING_LIMIT_{uuid.uuid4().hex}' for _ in range(8)]
+    with app.app_context():
+        organization_id = default_organization_id()
+        db.session.add_all([
+            FacebookInboxPage(
+                organization_id=organization_id,
+                page_id=page_id,
+                page_name=f'Page {index}',
+            )
+            for index, page_id in enumerate(page_ids)
+        ])
+        db.session.commit()
+    try:
+        client = login_admin(app.test_client())
+        token = csrf_token(client, '/marketing')
+        response = client.post(
+            '/marketing/drafts/generate',
+            data={'_csrf_token': token, 'topic': 'Thử giới hạn Page', 'page_ids': page_ids},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        assert 'tối đa 7 Fanpage' in response.get_data(as_text=True)
+        with app.app_context():
+            assert MarketingContentDraft.query.filter_by(
+                organization_id=organization_id, topic='Thử giới hạn Page',
+            ).count() == 0
+    finally:
+        with app.app_context():
+            FacebookInboxPage.query.filter(FacebookInboxPage.page_id.in_(page_ids)).delete(
+                synchronize_session=False,
+            )
+            db.session.commit()
+
+
 def test_ai_marketing_draft_cannot_be_reviewed_across_organizations():
     with app.app_context():
         organization_id = default_organization_id()
