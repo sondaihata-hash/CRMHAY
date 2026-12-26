@@ -41,3 +41,24 @@ def test_scan_limit_is_bounded(tmp_path):
         (tmp_path / f"{index}.png").write_bytes(b"x")
     assert len(scan_media_roots([tmp_path], limit=2)) == 2
     assert len(scan_media_roots([tmp_path], limit=99999)) == 5
+
+
+def test_nested_folder_metadata_identifies_brand_sample_and_category(tmp_path):
+    sample = tmp_path / "IHATA" / "IB24 302" / "Hinh anh mau son"
+    sample.mkdir(parents=True)
+    (sample / "mat-tien.jpg").write_bytes(b"image")
+    construction = tmp_path / "ROSAROCK" / "R26 036" / "Cong trinh" / "Video"
+    construction.mkdir(parents=True)
+    (construction / "thi-cong.mp4").write_bytes(b"video")
+
+    rows = scan_media_roots([tmp_path])
+    by_name = {row["name"]: row for row in rows}
+
+    assert by_name["mat-tien.jpg"]["brand"] == "IHATA"
+    assert by_name["mat-tien.jpg"]["sample_code"] == "IB24 302"
+    assert by_name["mat-tien.jpg"]["category"] == "product_sample"
+    assert by_name["mat-tien.jpg"]["folder_path"] == "IHATA/IB24 302/Hinh anh mau son"
+
+    assert by_name["thi-cong.mp4"]["brand"] == "ROSAROCK"
+    assert by_name["thi-cong.mp4"]["sample_code"] == "R26 036"
+    assert by_name["thi-cong.mp4"]["category"] == "construction"
