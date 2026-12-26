@@ -7973,6 +7973,20 @@ def marketing_creative_agent_queue():
     return jsonify({'ok': True, 'job_id': job.id, 'status': job.status})
 
 
+@app.route('/marketing/creative/agent/status', methods=['GET'])
+@admin_required
+def marketing_creative_agent_status():
+    jobs = CreativeAgentJob.query.filter_by(
+        organization_id=active_organization_id(),
+    ).order_by(CreativeAgentJob.created_at.desc()).limit(15).all()
+    return jsonify({'ok': True, 'jobs': [{
+        'id': job.id, 'draft_id': job.draft_id, 'brand': job.brand,
+        'status': job.status, 'result_path': job.result_path,
+        'error_message': job.error_message,
+        'created_at': job.created_at.strftime('%d/%m/%Y %H:%M') if job.created_at else '',
+    } for job in jobs]})
+
+
 @app.route('/api/creative-agent/next', methods=['GET'])
 def api_creative_agent_next():
     organization_id = _creative_agent_org_from_token()
@@ -8257,10 +8271,14 @@ def ai_marketing():
         organization_id=organization_id,
     ).order_by(MarketingDailyDraftRun.local_date.desc()).limit(14).all()
     scheduler_available = os.environ.get('CRM_ENABLE_MARKETING_DAILY_SCHEDULER') == '1'
+    creative_agent_jobs = CreativeAgentJob.query.filter_by(
+        organization_id=organization_id,
+    ).order_by(CreativeAgentJob.created_at.desc()).limit(10).all()
     return render_template(
         'ai_marketing.html', drafts=drafts, pages=pages,
         daily_settings=daily_settings, daily_runs=daily_runs,
         scheduler_available=scheduler_available,
+        creative_agent_jobs=creative_agent_jobs,
     )
 
 
