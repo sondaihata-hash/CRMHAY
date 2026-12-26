@@ -5,8 +5,9 @@ import creative_engine
 
 def test_comfyui_url_rejects_non_local_hosts(monkeypatch):
     monkeypatch.setenv("CRM_CREATIVE_COMFYUI_URL", "https://api.example.com")
-    with pytest.raises(RuntimeError, match="localhost"):
-        creative_engine.get_status()
+    status = creative_engine.get_status()
+    assert status["connected"] is False
+    assert "localhost" in status["message"]
 
 
 def test_workflow_requires_api_format_and_prompt_placeholder(monkeypatch):
