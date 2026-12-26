@@ -485,7 +485,7 @@ def test_daily_marketing_auto_approval_is_opt_in(monkeypatch):
     finally:
         with app.app_context():
             draft = MarketingContentDraft.query.filter_by(
-                organization_id=organization_id, title='Bài tự duyệt',
+                organization_id=organization_id, title='Bài tự duyệt ' + page_id[-8:],
             ).first()
             if draft:
                 app_module.CreativeAgentJob.query.filter_by(
