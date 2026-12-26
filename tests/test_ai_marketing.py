@@ -365,3 +365,14 @@ def test_daily_marketing_draft_creates_one_pending_review_draft(monkeypatch):
                 synchronize_session=False,
             )
             db.session.commit()
+
+
+def test_daily_marketing_topic_rotates_by_weekday_without_unverified_claims():
+    monday = app_module.date(2027, 1, 4)
+    tuesday = app_module.date(2027, 1, 5)
+    monday_topic = app_module._daily_marketing_topic_for_date(monday)
+    assert monday_topic == app_module._daily_marketing_topic_for_date(monday)
+    assert 'Kiến thức về sơn đá tự nhiên' in monday_topic
+    assert 'Cảm hứng kiến trúc mặt tiền' in app_module._daily_marketing_topic_for_date(tuesday)
+    assert 'không tự nêu giá, khuyến mãi' in monday_topic
+    assert 'không tự tạo chứng nhận' not in monday_topic
