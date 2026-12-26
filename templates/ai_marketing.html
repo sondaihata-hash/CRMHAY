@@ -409,7 +409,7 @@
         const csrf = autoForm.querySelector('[name="_csrf_token"]').value;
         const response = await fetch("/marketing/creative/auto", {
           method:"POST",
-          headers:{"Accept":"application/json","Content-Type":"application/json","X-CSRFToken":csrf},
+          headers:{"Accept":"application/json","Content-Type":"application/json","X-CSRF-Token":csrf},
           body:JSON.stringify({topic:topicField.value.trim(),brand:brandField.value,size:Number(sizeField.value),steps:Number(stepsField.value)})
         });
         const job = await response.json();
