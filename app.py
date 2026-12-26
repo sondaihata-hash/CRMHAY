@@ -60,7 +60,8 @@ import time
 import threading
 import uuid
 from marketing_media import configured_media_roots, scan_media_roots
-from creative_engine import get_status as get_creative_engine_status, get_history as get_creative_job_history, submit_workflow as submit_creative_workflow, list_outputs as list_creative_outputs, save_output_to_media_root\nfrom video_builder import build_slideshow
+from creative_engine import get_status as get_creative_engine_status, get_history as get_creative_job_history, submit_workflow as submit_creative_workflow, list_outputs as list_creative_outputs, save_output_to_media_root
+from video_builder import build_slideshow
 
 MAX_VND_AMOUNT = Decimal('9007199254740991')
 
