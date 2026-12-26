@@ -6,6 +6,10 @@ the positive text input that should receive the marketing prompt.
 """
 import json
 import os
+from pathlib import Path
+from datetime import datetime
+from urllib.parse import urlencode
+
 import re
 import secrets
 from urllib.error import HTTPError, URLError
@@ -132,3 +136,109 @@ def get_history(prompt_id):
         raise ValueError("Mã tác vụ không hợp lệ.")
     result = _request_json("/history/" + prompt_id, timeout=10)
     return result.get(prompt_id, {}) if isinstance(result, dict) else {}
+
+
+
+def list_outputs(prompt_id):
+    """Flatten completed ComfyUI output descriptors from a validated job history."""
+    history = get_history(prompt_id)
+    outputs = []
+    nodes = history.get("outputs", {}) if isinstance(history, dict) else {}
+    for node_id, node in nodes.items():
+        if not isinstance(node, dict):
+            continue
+        for media_kind in ("images", "videos", "gifs"):
+            entries = node.get(media_kind, [])
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                filename = str(entry.get("filename") or "")
+                subfolder = str(entry.get("subfolder") or "")
+                output_type = str(entry.get("type") or "output")
+                if (
+                    not filename or Path(filename).name != filename
+                    or output_type not in {"output", "temp"}
+                    or Path(subfolder).is_absolute()
+                    or ".." in Path(subfolder).parts
+                ):
+                    continue
+                extension = Path(filename).suffix.lower()
+                allowed = {
+                    ".png", ".jpg", ".jpeg", ".webp", ".gif",
+                    ".mp4", ".webm", ".mov", ".m4v",
+                }
+                if extension not in allowed:
+                    continue
+                outputs.append({
+                    "node_id": str(node_id),
+                    "filename": filename,
+                    "subfolder": subfolder,
+                    "type": output_type,
+                    "media_kind": "video" if extension in {".mp4", ".webm", ".mov", ".m4v"} else "image",
+                })
+    return outputs
+
+
+def download_output(prompt_id, output):
+    """Fetch one output only when its descriptor exists in this job's history."""
+    prompt_id = str(prompt_id or "").strip()
+    if not PROMPT_ID_RE.fullmatch(prompt_id):
+        raise ValueError("Mã tác vụ không hợp lệ.")
+    if not isinstance(output, dict) or output not in list_outputs(prompt_id):
+        raise ValueError("Tệp đầu ra không thuộc tác vụ ComfyUI này.")
+    query = urlencode({
+        "filename": output["filename"],
+        "subfolder": output["subfolder"],
+        "type": output["type"],
+    })
+    request = Request(
+        _base_url() + "/view?" + query,
+        headers={"Accept": "application/octet-stream"},
+        method="GET",
+    )
+    try:
+        with urlopen(request, timeout=45) as response:
+            content = response.read(250 * 1024 * 1024 + 1)
+            content_type = response.headers.get("Content-Type", "application/octet-stream")
+        if not content or len(content) > 250 * 1024 * 1024:
+            raise RuntimeError("Tệp đầu ra rỗng hoặc vượt giới hạn 250 MB.")
+        return content, content_type
+    except (HTTPError, URLError, TimeoutError, OSError) as error:
+        raise RuntimeError("Không tải được tệp từ ComfyUI local.") from error
+
+
+def save_output_to_media_root(prompt_id, output, roots):
+    """Copy a verified ComfyUI result into the first configured marketing media root."""
+    if not roots:
+        raise RuntimeError("Chưa cấu hình thư mục CRM_MARKETING_MEDIA_ROOTS.")
+    root = Path(roots[0]).resolve(strict=True)
+    if not root.is_dir():
+        raise RuntimeError("Thư mục media gốc không hợp lệ.")
+    content, content_type = download_output(prompt_id, output)
+    extension = Path(output["filename"]).suffix.lower()
+    allowed = {
+        ".png", ".jpg", ".jpeg", ".webp", ".gif",
+        ".mp4", ".webm", ".mov", ".m4v",
+    }
+    if extension not in allowed:
+        raise ValueError("Định dạng tệp không được phép.")
+    target_dir = root / "AI_GENERATED"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target_dir = target_dir.resolve(strict=True)
+    target_dir.relative_to(root)
+    safe_id = re.sub(r"[^a-fA-F0-9-]", "", str(prompt_id))[:64]
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"CRMHAY_{stamp}_{safe_id[:12]}{extension}"
+    destination = target_dir / filename
+    if destination.exists():
+        raise RuntimeError("Tên tệp đầu ra đã tồn tại; vui lòng thử lại.")
+    with destination.open("xb") as handle:
+        handle.write(content)
+    return {
+        "filename": filename,
+        "relative_path": f"AI_GENERATED/{filename}",
+        "size_bytes": len(content),
+        "content_type": content_type,
+    }
