@@ -7918,11 +7918,15 @@ def ai_marketing_creative_auto():
         if not model or len(model) > 120:
             raise RuntimeError('CRM_MARKETING_AI_MODEL không hợp lệ.')
         brief = (
-            'Write one detailed English text-to-image prompt for premium architectural advertising. '
-            'Brand: ' + brand + '. Brief: ' + topic + '. Use believable Vietnamese architecture, '
-            'realistic daylight and professional architectural photography. Do not invent readable '
-            'logos, labels, certifications, warranties, prices or technical claims. No text, watermark, '
-            'collage or UI. Return only the image prompt.'
+            'Bạn là giám đốc sáng tạo hình ảnh quảng cáo kiến trúc tại Việt Nam. '
+            'Hãy viết MỘT prompt tạo ảnh hoàn chỉnh bằng TIẾNG VIỆT, không dùng tiếng Anh. '
+            'Thương hiệu: ' + brand + '. Nội dung chiến dịch: ' + topic + '. '
+            'Mô tả rõ bối cảnh kiến trúc Việt Nam chân thực, vị trí ứng dụng sơn đá trang trí, '
+            'ánh sáng ban ngày tự nhiên, góc máy và phong cách nhiếp ảnh kiến trúc cao cấp. '
+            'Ưu tiên hình ảnh chân thực, bố cục quảng cáo chuyên nghiệp. '
+            'Không tự tạo chữ, logo, nhãn bao bì, chứng nhận, bảo hành, giá bán hoặc thông số kỹ thuật. '
+            'Không watermark, không ảnh ghép, không giao diện. '
+            'Chỉ trả về prompt tiếng Việt, không giải thích, không thêm tiêu đề.'
         )
         payload_bytes = json.dumps({
             'model': model, 'prompt': brief, 'stream': False,
