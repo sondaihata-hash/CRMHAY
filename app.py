@@ -9519,6 +9519,37 @@ _marketing_daily_scheduler_lock = threading.Lock()
 _marketing_daily_scheduler_started = False
 
 
+def _daily_marketing_topic_for_date(local_date):
+    """Rotate through safe, useful marketing content pillars by Vietnam weekday."""
+    pillars = (
+        ('Kiến thức về sơn đá tự nhiên',
+         'Giải thích cách lựa chọn và phối hợp vật liệu trang trí ở mức tổng quan; không tự đưa thông số kỹ thuật.'),
+        ('Cảm hứng kiến trúc mặt tiền',
+         'Gợi ý cách quan sát phong cách kiến trúc, ánh sáng và tổng thể màu sắc khi chọn bề mặt hoàn thiện.'),
+        ('Màu sắc và phối cảnh',
+         'Chia sẻ nguyên tắc phối màu hài hòa giữa tường, mái, cửa và cảnh quan; không khẳng định màu thực tế khi chưa có mẫu đối chiếu.'),
+        ('Câu hỏi thường gặp',
+         'Trả lời một câu hỏi phổ biến khi tìm hiểu sơn đá; nếu cần thông số, giá hoặc bảo hành thì hướng khách liên hệ để được xác nhận.'),
+        ('Kinh nghiệm chuẩn bị thi công',
+         'Nêu các điểm cần trao đổi với đơn vị thi công và kiểm tra bề mặt; không tự đưa quy trình hay định mức chưa được xác thực.'),
+        ('Ý tưởng làm mới không gian',
+         'Đưa ra ý tưởng ứng dụng vật liệu trang trí cho nhà ở, quán cà phê hoặc công trình dịch vụ mà không bịa dự án thực tế.'),
+        ('Nhận diện thương hiệu',
+         'Giới thiệu định hướng thẩm mỹ của sơn đá IHATA/Rosarock một cách trung thực, không tự tạo chứng nhận hay thành tích.'),
+    )
+    pillar, direction = pillars[local_date.weekday()]
+    return (
+        'Tạo nội dung hữu ích giới thiệu sơn đá tự nhiên và ứng dụng trang trí '
+        'cho khách hàng IHATA/Rosarock. Trụ cột nội dung hôm nay: '
+        + pillar + '. Hướng triển khai: ' + direction
+        + ' Ngày nội dung: ' + local_date.strftime('%d/%m/%Y')
+        + '. Chỉ dùng thông tin đã xác thực; không tự nêu giá, khuyến mãi, '
+        'bảo hành, thông số hoặc công trình cụ thể. Viết tự nhiên, tránh lặp '
+        'câu mở đầu và lời kêu gọi hành động sáo rỗng; kết thúc bằng lời mời '
+        'khách gửi nhu cầu hoặc hình ảnh công trình để được tư vấn.'
+    )
+
+
 def _create_daily_marketing_draft_for_org(organization_id, local_date=None):
     """Create at most one review-only draft per org/Vietnam date across workers."""
     from sqlalchemy.exc import IntegrityError
@@ -9547,13 +9578,7 @@ def _create_daily_marketing_draft_for_org(organization_id, local_date=None):
             db.session.commit()
             return False
 
-        topic = (
-            'Tạo nội dung hữu ích giới thiệu sơn đá tự nhiên và ứng dụng trang trí '
-            'cho khách hàng IHATA/Rosarock. Ngày nội dung: '
-            + local_date.strftime('%d/%m/%Y')
-            + '. Chỉ dùng thông tin đã xác thực; không tự nêu giá, khuyến mãi, '
-            'bảo hành, thông số hoặc công trình cụ thể.'
-        )
+        topic = _daily_marketing_topic_for_date(local_date)
         title, body = generate_marketing_copy_with_local_ai(
             topic, [page.page_name for page in pages],
         )
