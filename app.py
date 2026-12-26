@@ -325,6 +325,16 @@ class MarketingContentDraft(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
+class MarketingDailyDraftSettings(db.Model):
+    """Per-organization opt-in and Vietnam local generation time."""
+    __tablename__ = 'marketing_daily_draft_settings'
+    id = db.Column(db.Integer, primary_key=True)
+    organization_id = db.Column(db.Integer, db.ForeignKey('organization.id'), nullable=False, unique=True, index=True)
+    enabled = db.Column(db.Boolean, nullable=False, default=False)
+    daily_time = db.Column(db.String(5), nullable=False, default='09:00')
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
 class MarketingDailyDraftRun(db.Model):
     """One idempotent daily AI draft attempt per organization and Vietnam date."""
     __tablename__ = 'marketing_daily_draft_run'
@@ -7848,7 +7858,45 @@ def ai_marketing():
     pages = FacebookInboxPage.query.filter_by(
         organization_id=organization_id,
     ).order_by(FacebookInboxPage.page_name).all()
-    return render_template('ai_marketing.html', drafts=drafts, pages=pages)
+    daily_settings = MarketingDailyDraftSettings.query.filter_by(
+        organization_id=organization_id,
+    ).first()
+    scheduler_available = os.environ.get('CRM_ENABLE_MARKETING_DAILY_SCHEDULER') == '1'
+    return render_template(
+        'ai_marketing.html', drafts=drafts, pages=pages,
+        daily_settings=daily_settings, scheduler_available=scheduler_available,
+    )
+
+
+@app.route('/marketing/daily-settings', methods=['POST'])
+@admin_required
+def ai_marketing_daily_settings():
+    organization_id = active_organization_id()
+    enabled = request.form.get('enabled') == '1'
+    daily_time = (request.form.get('daily_time') or '09:00').strip()
+    if not re.fullmatch(r'(?:[01]\\d|2[0-3]):[0-5]\\d', daily_time):
+        flash('Giờ tạo bản nháp không hợp lệ.', 'warning')
+        return redirect(url_for('ai_marketing'))
+    settings = MarketingDailyDraftSettings.query.filter_by(
+        organization_id=organization_id,
+    ).first()
+    if settings is None:
+        settings = MarketingDailyDraftSettings(organization_id=organization_id)
+        db.session.add(settings)
+    settings.enabled = enabled
+    settings.daily_time = daily_time
+    settings.updated_at = datetime.utcnow()
+    record_audit(
+        'marketing.daily_settings_updated', 'MarketingDailyDraftSettings',
+        settings.id, {'enabled': enabled, 'daily_time': daily_time},
+        organization_id=organization_id,
+    )
+    db.session.commit()
+    if enabled and os.environ.get('CRM_ENABLE_MARKETING_DAILY_SCHEDULER') != '1':
+        flash('Đã lưu lịch, nhưng máy chủ chưa bật CRM_ENABLE_MARKETING_DAILY_SCHEDULER=1. Chưa phát sinh bản nháp tự động.', 'warning')
+    else:
+        flash('Đã lưu cài đặt lịch tạo bản nháp hằng ngày. Không có bài nào được tự đăng.', 'success')
+    return redirect(url_for('ai_marketing'))
 
 
 @app.route('/marketing/drafts/generate', methods=['POST'])
@@ -9543,16 +9591,14 @@ def _local_marketing_daily_scheduler_loop():
     while True:
         try:
             now_local = datetime.utcnow() + VIETNAM_UTC_OFFSET
-            if now_local.hour >= 9:
-                with app.app_context():
-                    organization_ids = [
-                        row[0] for row in db.session.query(
-                            FacebookInboxPage.organization_id,
-                        ).distinct().all()
-                    ]
-                    for organization_id in organization_ids:
+            with app.app_context():
+                enabled_settings = MarketingDailyDraftSettings.query.filter_by(
+                    enabled=True,
+                ).all()
+                for settings in enabled_settings:
+                    if now_local.strftime('%H:%M') >= settings.daily_time:
                         _create_daily_marketing_draft_for_org(
-                            organization_id, now_local.date(),
+                            settings.organization_id, now_local.date(),
                         )
         except Exception:
             logger.exception('Daily marketing scheduler iteration failed.')
